@@ -718,6 +718,35 @@ class Engine(private val ctx: Context) {
     }
 
     /**
+     * 找右下角那个“挑战”按钮的框。
+     * 竖排的两个字 OCR 常常分两行认出来（“挑”一行、“战”一行），
+     * 所以先把右下角区域里带“挑/战”的行并成一块。
+     */
+    private fun findChallengeText(hits: List<Hit>): Rect? {
+        val w = Regions.screenW
+        val h = Regions.screenH
+        val near = hits.filter {
+            it.rect.centerX() > w * 0.72f && it.rect.centerY() > h * 0.62f
+        }
+        // 整块就带“挑战”的，直接用
+        near.firstOrNull {
+            val t = it.text.replace(" ", "")
+            t.contains("挑战") && !t.contains("次数") && !t.contains("自动")
+        }?.let { return Rect(it.rect) }
+
+        // 拆成单字的：把右下角所有含“挑”或“战”的框并起来
+        val parts = near.filter {
+            val t = it.text.replace(" ", "")
+            t.contains("挑") || t.contains("战")
+        }
+        if (parts.isEmpty()) return null
+        val merged = Rect(parts[0].rect)
+        for (p in parts) merged.union(p.rect)
+        // 并出来太大就不像按钮了
+        return if (merged.width() < w * 0.16f && merged.height() < h * 0.30f) merged else null
+    }
+
+    /**
      * 等准备页真的离开（进战斗加载）。
      * 以“挑战按钮 / 准备页文字都不在了”为准，连续两次确认，避免掉帧误判。
      */
@@ -828,10 +857,13 @@ class Engine(private val ctx: Context) {
                     it.contains("剩余次数") || it.contains("挑战") || it.contains("倍率")
             }
         }
-        // 御魂房间：这几个词只在准备/组队页出现，出现一个就够
+        // 御魂房间：右下角那个“挑战”就是最硬的证据
+        if (findChallengeText(hits) != null) return true
+        // 房间顶部/底部的固定字眼，出现一个就够
         val strong = texts.count {
             it.contains("自动离开") || it.contains("自动开始") ||
-                it.contains("自动挑战") || it.contains("邀请")
+                it.contains("自动挑战") || it.contains("邀请") ||
+                it.contains("协战队伍") || it.contains("御魂") || it.contains("悲鸣")
         }
         // “目标/组队/准备”这种战斗里也可能有的字，至少要凑两个才算
         val weak = texts.count {
