@@ -27,3 +27,7 @@ desktop.ini
 
 # 本机部署辅助脚本（含本机路径/设备序列号）
 deploy.ps1
+
+# Python 缓存
+__pycache__/
+*.pyc
