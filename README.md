@@ -179,7 +179,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## 七、已知限制
 
-- 识图模板是从 1280×720 截取的，按高度等比缩放匹配；分辨率差异很大时建议重新裁模板。
+- 识图模板是从 1280×720 截取的，按画面短边等比缩放匹配；分辨率差异很大时建议重新裁模板。
 - 不支持体力和门票自动补充，用光会停在提示上并写日志。
 - 队长模式不负责匹配队友；「自动挑战」开着的时候本工具只做胜利/结算两下。
 - 游戏版本更新导致界面改版时，模板和坐标可能需要重新校准。
@@ -201,3 +201,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 [GNU General Public License v3.0](LICENSE) © 2026 Rantera
 
 本项目基于 [OnmyojiAutoScript](https://github.com/runhey/OnmyojiAutoScript)（GPL-3.0）的设计重新实现，同样以 GPL-3.0 发布。
+
+---
+
+> 本项目全部使用 **DeepSeek V4.1 Flash** 制作。
+
