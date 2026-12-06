@@ -81,8 +81,43 @@ object IconMatch {
     }
 
     /**
+     * 多尺度准备：同一张模板按几个比例各做一份。
+     *
+     * 为什么要多尺度：游戏 UI 的缩放比例和屏幕分辨率不成正比（有的手机 720p，
+     * 有的 1440p，还有三折叠这种），只按 frameH/REF_H 算一个比例，换个机型
+     * 图标大小就对不上，认图分数掉到阈值以下就“认不到”。多试几档，任何手机都能命中。
+     */
+    fun prepareMulti(ctx: Context, asset: String, frameH: Int): List<Gray> {
+        val bmp = runCatching {
+            ctx.assets.open(asset).use { BitmapFactory.decodeStream(it) }
+        }.getOrNull() ?: return emptyList()
+        val base = (frameH / REF_H).coerceIn(0.45f, 1.9f)
+        val out = ArrayList<Gray>(3)
+        for (f in floatArrayOf(0.82f, 1.0f, 1.2f)) {
+            val k = base * f
+            val w = (bmp.width * k).toInt().coerceIn(8, 2048)
+            val h = (bmp.height * k).toInt().coerceIn(8, 2048)
+            val scaled = if (w == bmp.width && h == bmp.height) bmp
+            else Bitmap.createScaledBitmap(bmp, w, h, true)
+            out += downscale(toGray(scaled), DIV)
+        }
+        return out
+    }
+
+    /**
+     * 多尺度查找：每份模板各找一次，取分数最高的那个。
+     */
+    fun findMulti(frame: Gray, tpls: List<Gray>, roiFrac: RectF, threshold: Float): IconHit? {
+        var best: IconHit? = null
+        for (t in tpls) {
+            val hit = find(frame, t, roiFrac, -1f) ?: continue
+            if (best == null || hit.score > best!!.score) best = hit
+        }
+        return if (best != null && best!!.score >= threshold) best else null
+    }
+
+    /**
      * 在 frame 的 roiFrac（相对坐标 0..1）里找模板，返回真实屏幕坐标的框。
-     * threshold 建议 0.72：同界面实测 1.0，其它界面最高 0.57。
      */
     fun find(frame: Gray, tpl: Gray, roiFrac: RectF, threshold: Float): IconHit? {
         val tw = tpl.w

@@ -8,6 +8,10 @@
 > 悬浮球挂在游戏上层，点开是一张小卡片：模式 / 次数 / 开始。
 > 跑起来球面上直接显示 `已完成/总数`。
 
+| 首页 | 悬浮面板 |
+| :--: | :--: |
+| ![首页](docs/screenshot-main.jpg) | ![面板](docs/screenshot-panel.jpg) |
+
 ---
 
 ## 一、用途与功能
@@ -52,18 +56,22 @@
 
 ## 二、代码来源
 
-**本项目的 Kotlin 代码是从零写的原创实现**，没有直接复制任何第三方项目的源码文件。
+**本项目是在 [OnmyojiAutoScript](https://github.com/runhey/OnmyojiAutoScript)（OAS）的基础上重新实现的安卓端版本**，
+App 首页也是这么写的（「基于 OnmyojiAutoScript 制作的阴阳师轻量自动化脚本」）。
 
-设计上有明显借鉴，这里如实说明：
+具体关系：
 
-- **[OnmyojiAutoScript](https://github.com/runhey/OnmyojiAutoScript)（OAS，GPL-3.0）**：
-  「点击随机化」这一套思路是对着它的做法一条条对齐的 ——
+- **思路与行为设计**来自 OAS（GPL-3.0）：
+  「点击随机化」这一整套做法是对着它一条条对齐的 ——
   取 3 个均匀随机数求平均近似正态、区域内正态分布落点、随机按压时长、批次间强制长休。
-  `core/Human.kt`、`core/Tuning.kt` 里的注释写明了对应关系。识别按钮/图标再点击的流程也受它启发。
-- **[Alas](https://github.com/LmeSzinc/AzurLaneAutoScript)**：OAS 的上游框架，只作为思路来源间接参考。
+  `core/Human.kt`、`core/Tuning.kt` 里的注释写明了对应关系。
+  识图找控件再点击的流程、认不到就不动的手感，也都沿自 OAS。
+- **代码**：OAS 是 Python + ADB + Windows 桌面端，本项目是 **Kotlin + 无障碍服务 + 纯手机端**，
+  平台和语言完全不同，代码是按 OAS 的设计重新写的，没有逐行翻译。
+- **[Alas](https://github.com/LmeSzinc/AzurLaneAutoScript)**：OAS 的上游框架，间接参考。
 
-因为借鉴的 OAS 是 **GPL-3.0**，且本项目也按 GPL-3.0 发布，两者是兼容的。
-如果后续有代码直接搬自 OAS，同样必须保持 GPL-3.0，不能改成其它协议。
+**许可证**：OAS 是 GPL-3.0，本项目同样以 GPL-3.0 发布，符合其传染性要求。
+如果后续有代码直接搬自 OAS，也必须保持 GPL-3.0，不能改成其它协议。
 
 识图模板（`app/src/main/assets/*.png`）是从本机游戏画面里裁出来的小图块，
 只含按钮/图标本身，用于图像匹配。
@@ -196,4 +204,4 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 [GNU General Public License v3.0](LICENSE) © 2026 Rantera
 
-参考项目 [OnmyojiAutoScript](https://github.com/runhey/OnmyojiAutoScript) 亦为 GPL-3.0。
+本项目基于 [OnmyojiAutoScript](https://github.com/runhey/OnmyojiAutoScript)（GPL-3.0）的设计重新实现，同样以 GPL-3.0 发布。

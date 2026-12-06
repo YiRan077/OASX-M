@@ -68,11 +68,11 @@ class Engine(private val ctx: Context) {
     private var lastChallenge: Rect? = null
     private var nextRestAt = 0
 
-    // 图标模板按当前画面尺寸缓存，换分辨率时重建
-    private var tplWin: Gray? = null
-    private var tplSettle: Gray? = null
-    private var tplChallenge: Gray? = null
-    private var tplEventChallenge: Gray? = null
+    // 图标模板按当前画面尺寸缓存，换分辨率时重建；每个图标存多个尺度，适配不同手机
+    private var tplWin: List<Gray> = emptyList()
+    private var tplSettle: List<Gray> = emptyList()
+    private var tplChallenge: List<Gray> = emptyList()
+    private var tplEventChallenge: List<Gray> = emptyList()
     private var tplH = -1
 
     fun start(mode: String, total: Int) {
@@ -448,15 +448,15 @@ class Engine(private val ctx: Context) {
 
     private enum class Kind { WIN, SETTLE, CHALLENGE }
 
-    /** 准备（或复用）模板 */
-    private suspend fun ensureTemplates(bmp: Bitmap): Array<Gray?> = withContext(Dispatchers.Default) {
+    /** 准备（或复用）模板。每个图标准备多档尺度，换手机/换分辨率都能对上 */
+    private suspend fun ensureTemplates(bmp: Bitmap): Array<List<Gray>> = withContext(Dispatchers.Default) {
         if (tplH != bmp.height) {
-            tplWin = IconMatch.prepare(ctx, "icon_win.png", bmp.height)
-            tplSettle = IconMatch.prepare(ctx, "icon_settle.png", bmp.height)
-            tplChallenge = IconMatch.prepare(ctx, "icon_challenge.png", bmp.height)
-            tplEventChallenge = IconMatch.prepare(ctx, "icon_event_challenge.png", bmp.height)
+            tplWin = IconMatch.prepareMulti(ctx, "icon_win.png", bmp.height)
+            tplSettle = IconMatch.prepareMulti(ctx, "icon_settle.png", bmp.height)
+            tplChallenge = IconMatch.prepareMulti(ctx, "icon_challenge.png", bmp.height)
+            tplEventChallenge = IconMatch.prepareMulti(ctx, "icon_event_challenge.png", bmp.height)
             tplH = bmp.height
-            Logs.add("图标模板就绪 ${bmp.width}x${bmp.height}")
+            Logs.add("图标模板就绪 ${bmp.width}x${bmp.height}（尺度 ${tplWin.size} 档）")
         }
         arrayOf(tplWin, tplSettle, tplChallenge, tplEventChallenge)
     }
@@ -476,8 +476,8 @@ class Engine(private val ctx: Context) {
                 (it.rect.bottom * inv).toInt()
             )
         }
-        val w = tpls[0]?.let { IconMatch.find(small, it, Tuning.ROI_WIN, Tuning.ICON_THRESHOLD) }
-        val b = tpls[1]?.let { IconMatch.find(small, it, Tuning.ROI_SETTLE, Tuning.ICON_THRESHOLD) }
+        val w = IconMatch.findMulti(small, tpls[0], Tuning.ROI_WIN, Tuning.ICON_THRESHOLD)
+        val b = IconMatch.findMulti(small, tpls[1], Tuning.ROI_SETTLE, Tuning.ICON_THRESHOLD)
         rectOf(w) to rectOf(b)
     }
 
@@ -487,7 +487,7 @@ class Engine(private val ctx: Context) {
         val tpls = ensureTemplates(bmp)
         val tpl = tpls.getOrNull(3) ?: return@withContext null
         val small = IconMatch.downscale(IconMatch.toGray(bmp), 4)
-        val hit = IconMatch.find(small, tpl, Tuning.ROI_EVENT_CHALLENGE, Tuning.ICON_THRESHOLD) ?: return@withContext null
+        val hit = IconMatch.findMulti(small, tpl, Tuning.ROI_EVENT_CHALLENGE, Tuning.ICON_THRESHOLD) ?: return@withContext null
         val inv = 1f / (if (Capture.grabber.scale <= 0f) 1f else Capture.grabber.scale)
         Rect(
             (hit.rect.left * inv).toInt(),
@@ -579,7 +579,10 @@ class Engine(private val ctx: Context) {
     private suspend fun startBattle(): Boolean =
         if (mode == Mode.EVENT) startBattleByIcon() else startBattleAtCorner()
 
-    /** 爬塔：认挑战图标 → 点 → 等它消失（进战斗了） */
+    /**
+     * 爬塔：认挑战图标 → 点 → 确认真的进战斗了。
+     * 判据同样是“准备页特征整个消失”，不是“图标消失”（图标认不到时后者会瞬间误判）。
+     */
     private suspend fun startBattleByIcon(): Boolean {
         for (attempt in 1..4) {
             if (!running) return false
@@ -587,24 +590,32 @@ class Engine(private val ctx: Context) {
             notifyUpdate()
             val rect = awaitEventChallenge(Tuning.CHALLENGE_TIMEOUT_MS)
             if (rect == null) {
-                // 认不到：可能已经在战斗里了，也可能界面不对
+                // 认不到图标：可能已经在战斗里了，也可能界面不对。
+                // 只有确认“确实不在活动准备页”才当成功，别虚报。
+                val hits = runCatching { rawHits() }.getOrDefault(emptyList())
+                if (hits.isNotEmpty() && !isPrepPage(hits)) return true
                 Logs.add("没认到活动的挑战按钮")
-                return attempt > 1
+                return false
             }
             status = "开战"
             notifyUpdate()
             Human.delay(Tuning.preChallenge(mode))
             tap(rect)
-            // 等按钮消失
+            // 等按钮消失（连续两次，避免掉帧误判）
             val t0 = System.currentTimeMillis()
+            var gone = 0
             while (running && System.currentTimeMillis() - t0 < 12_000) {
-                delay(1_300)
-                if (findEventChallenge() == null) return true
+                delay(600)
+                if (findEventChallenge() == null) {
+                    if (++gone >= 2) return true
+                } else {
+                    gone = 0
+                }
             }
             Logs.add("挑战没点进去，再点一次（第 $attempt 次）")
         }
-        Logs.add("挑战点了 4 次还没进战斗，先等一会儿")
-        return true
+        Logs.add("挑战点了 4 次还没进战斗，先停一下")
+        return false
     }
 
     private suspend fun awaitEventChallenge(timeoutMs: Long): Rect? {
@@ -689,7 +700,13 @@ class Engine(private val ctx: Context) {
             notifyUpdate()
             Human.delay(Tuning.preChallenge(mode))
 
-            val area = Rect(target ?: Regions.challengeTapBox())
+            // 落点优先级：OCR 认到的“挑战”字样 > 图标框 > 按屏高换算的固定位置。
+            // 前两个是“跟着图上真实位置走”，换任何手机、任何分辨率都不会漂。
+            val area = if (target != null) {
+                Regions.challengeTapBoxOf(target.centerX() to target.centerY())
+            } else {
+                Regions.challengeTapBox()
+            }
             if (nudge > 0) area.offset(0, -nudge * 8)
             val ok = Human.tapIn(area, Capture.overlayRect)
             if (!ok) {
@@ -778,12 +795,13 @@ class Engine(private val ctx: Context) {
         return isPrepPage(hits)
     }
 
-    /** 认右下角那个挑战菱形按钮 */    private suspend fun findChallengeIcon(): Rect? = withContext(Dispatchers.Default) {
+    /** 认右下角那个挑战菱形按钮 */
+    private suspend fun findChallengeIcon(): Rect? = withContext(Dispatchers.Default) {
         val bmp = Capture.grabber.grab() ?: return@withContext null
         val tpls = ensureTemplates(bmp)
         val tpl = tpls.getOrNull(2) ?: return@withContext null
         val small = IconMatch.downscale(IconMatch.toGray(bmp), 4)
-        val hit = IconMatch.find(small, tpl, Tuning.ROI_CHALLENGE, Tuning.ICON_THRESHOLD_STRICT)
+        val hit = IconMatch.findMulti(small, tpl, Tuning.ROI_CHALLENGE, Tuning.ICON_THRESHOLD_STRICT)
             ?: return@withContext null
         val inv = 1f / (if (Capture.grabber.scale <= 0f) 1f else Capture.grabber.scale)
         Rect(
@@ -859,11 +877,12 @@ class Engine(private val ctx: Context) {
         }
         // 御魂房间：右下角那个“挑战”就是最硬的证据
         if (findChallengeText(hits) != null) return true
-        // 房间顶部/底部的固定字眼，出现一个就够
+        // 房间顶部/底部的固定字眼，出现一个就够。
+        // 注意别放“御魂/悲鸣”这种战斗界面底部也常驻的词，会和 isBattleFrame 打架。
         val strong = texts.count {
             it.contains("自动离开") || it.contains("自动开始") ||
-                it.contains("自动挑战") || it.contains("邀请") ||
-                it.contains("协战队伍") || it.contains("御魂") || it.contains("悲鸣")
+                it.contains("自动挑战") || it.contains("协战队伍") ||
+                it.contains("仅邀请") || it.contains("公开")
         }
         // “目标/组队/准备”这种战斗里也可能有的字，至少要凑两个才算
         val weak = texts.count {

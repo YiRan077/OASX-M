@@ -71,39 +71,51 @@ object Regions {
     }
 
     /**
-     * 右下角“挑战”菱形按钮的位置。
+     * 右下角“挑战”菱形按钮。
      *
-     * 实测（用户 3040x1440 横屏截图，按 1280x606 量比例）：菱形金色描边占
-     * x 1117..1211、y 497..595，中心 = (0.9094, 0.9010)。
-     * 旧值 0.945/0.905 的 x 偏出去约 45px，落在按钮右侧的空白上 —— 这就是
-     * “点了挑战却没进战斗”的根因。y 稍微上提，避开底部那个“x8”道具角标
-     * （点角标会弹道具详情，把流程卡住）。
+     * 为什么不用百分比：不同手机屏幕比例不一样（16:9 / 19:9 / 21:9），
+     * 阴阳师的 UI 是**贴着右下角、按屏幕高度缩放**的，所以按钮中心到右边缘的距离
+     * 应该用“屏幕高”来量，而不是用“屏幕宽”的百分比。写死百分比在老手机上对、
+     * 在新手机上就偏出去（实测 3040x1440 那台偏了 45px，于是怎么点都不开战）。
+     *
+     * 实测基准（1280x606 的截图，对应 3040x1440）：
+     *   菱形金色描边 x 1117..1211、y 497..595，中心 (1164, 546)
+     *   距右边 = 1280-1164 = 116 = 0.1914 × 屏幕高
+     *   纵向   = 546 / 606 = 0.9010 × 屏幕高
+     * 换成“距右 0.1914H、距上 0.901H”之后，任何比例的手机都贴着右下角落在按钮上。
      */
-    private const val BTN_X = 0.909f
-    private const val BTN_Y = 0.885f
+    private const val BTN_FROM_RIGHT_H = 0.1914f
+    private const val BTN_FROM_TOP_H = 0.9010f
 
     fun challengePoint(): Pair<Int, Int> {
         sync()
-        return ((screenW * BTN_X).toInt()) to ((screenH * BTN_Y).toInt())
+        val x = (screenW - screenH * BTN_FROM_RIGHT_H).toInt()
+        val y = (screenH * BTN_FROM_TOP_H).toInt()
+        return x to y
     }
 
-    /** 点挑战按钮的落点框：菱形上半部那块，落点在里面高斯随机 */
-    fun challengeTapBox(): Rect {
+    /**
+     * 点挑战按钮的落点框：菱形上半部，落点在里面高斯随机。
+     * 特意上提一点，避开底部那个“x8”道具角标（点角标会弹道具详情把流程卡住）。
+     */
+    fun challengeTapBox(): Rect = challengeTapBoxOf(challengePoint())
+
+    fun challengeTapBoxOf(center: Pair<Int, Int>): Rect {
         sync()
-        val cx = (screenW * BTN_X).toInt()
-        val cy = (screenH * BTN_Y).toInt()
-        val hw = (screenW * 0.028f).toInt().coerceAtLeast(8)
-        val hh = (screenH * 0.036f).toInt().coerceAtLeast(8)
+        val hw = (screenH * 0.045f).toInt().coerceAtLeast(8)
+        val hh = (screenH * 0.045f).toInt().coerceAtLeast(8)
+        val cx = center.first
+        val cy = center.second - (screenH * 0.020f).toInt()
         return Rect(cx - hw, cy - hh, cx + hw, cy + hh)
     }
 
-    /** 挑战按钮的取色框（用来判断它是灰的还是亮的），覆盖整个菱形 */
+    /** 挑战按钮的取色框（判断灰/亮），覆盖整个菱形 */
     fun challengeBox(): Rect {
         sync()
-        val cx = (screenW * BTN_X).toInt()
-        val cy = (screenH * 0.880f).toInt()
-        val hw = (screenW * 0.037f).toInt()
-        val hh = (screenH * 0.062f).toInt()
+        val cx = (screenW - screenH * BTN_FROM_RIGHT_H).toInt()
+        val cy = (screenH * BTN_FROM_TOP_H).toInt()
+        val hw = (screenH * 0.078f).toInt()
+        val hh = (screenH * 0.081f).toInt()
         return Rect(cx - hw, cy - hh, cx + hw, cy + hh)
     }
 
