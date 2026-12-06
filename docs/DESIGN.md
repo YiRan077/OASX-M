@@ -45,11 +45,12 @@
 `vision/IconMatch.kt`：把画面缩到 1/4 灰度，用积分图加速的归一化互相关（NCC）找模板。
 
 - 同界面实测相似度 ≈ 1.0，其它界面最高 0.57
-- 阈值取 `0.72`（右下角挑战按钮用 `0.84`，避免把式神头像认成按钮）
+- 阈值取 `0.80`（右下角挑战按钮用 `0.84`，避免把式神头像认成按钮）
 - 平坦背景（灰度标准差 < 11）的窗口直接跳过，整屏几十毫秒
 
 模板在 `app/src/main/assets/`：
-`icon_win.png`（胜利鼓）、`icon_settle.png`（结算福袋）、`icon_event_challenge.png`（活动页挑战按钮）。
+`icon_win.png`（胜利鼓）、`icon_settle.png`（结算福袋）、
+`icon_challenge.png`（御魂右侧挑战按钮）、`icon_event_challenge.png`（活动页挑战按钮）。
 
 ### 有效区与禁区
 
@@ -98,7 +99,7 @@
 ```kotlin
 // Tuning.kt
 val pollMs              = 320..880      // 识图轮询间隔
-const val ICON_THRESHOLD        = 0.72f // 认图相似度阈值
+const val ICON_THRESHOLD        = 0.80f // 认图相似度阈值
 const val ICON_THRESHOLD_STRICT = 0.84f // 右下角挑战按钮
 val pressMs             = 40..120       // 按压时长
 const val EXTRA_TAP_CHANCE   = 0.06     // 多余轻点
