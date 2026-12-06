@@ -68,11 +68,12 @@ class Engine(private val ctx: Context) {
     private var lastChallenge: Rect? = null
     private var nextRestAt = 0
 
-    // 图标模板按当前画面尺寸缓存，换分辨率时重建；每个图标存多个尺度，适配不同手机
+    // 图标模板按当前画面尺寸缓存，换分辨率/旋转时重建；每个图标存多个尺度，适配不同手机
     private var tplWin: List<Gray> = emptyList()
     private var tplSettle: List<Gray> = emptyList()
     private var tplChallenge: List<Gray> = emptyList()
     private var tplEventChallenge: List<Gray> = emptyList()
+    private var tplW = -1
     private var tplH = -1
 
     fun start(mode: String, total: Int) {
@@ -146,6 +147,10 @@ class Engine(private val ctx: Context) {
 
     private suspend fun loopEvent() {
         var sinceRest = 0
+        if (!awaitGameFrame()) {
+            if (running) finish("等不到游戏横屏画面，已停止")
+            return
+        }
         while (running && done < total) {
             if (!startBattle()) {
                 if (running) finish("开战没点进去，已停止")
@@ -417,6 +422,10 @@ class Engine(private val ctx: Context) {
     // ---------------- 御魂（队长 / 队员） ----------------
 
     private suspend fun loopOrochi(captain: Boolean) {
+        if (!awaitGameFrame()) {
+            if (running) finish("等不到游戏横屏画面，已停止")
+            return
+        }
         while (running && done < total) {
             if (captain) {
                 if (!startBattle()) {
@@ -448,22 +457,70 @@ class Engine(private val ctx: Context) {
 
     private enum class Kind { WIN, SETTLE, CHALLENGE }
 
-    /** 准备（或复用）模板。每个图标准备多档尺度，换手机/换分辨率都能对上 */
+    /**
+     * 准备（或复用）模板。
+     *
+     * 缓存键必须带上**宽**：只按高度判断的话，横屏转竖屏后高度没变（606 和 1280 都会
+     * 触发一次，但旋转中间态可能高度不变、宽度变化），模板尺寸就和画面对不上，
+     * 后面 ROI 夹取会算出非法区间直接崩。宽高都记，任何变化都重建。
+     */
     private suspend fun ensureTemplates(bmp: Bitmap): Array<List<Gray>> = withContext(Dispatchers.Default) {
-        if (tplH != bmp.height) {
-            tplWin = IconMatch.prepareMulti(ctx, "icon_win.png", bmp.height)
-            tplSettle = IconMatch.prepareMulti(ctx, "icon_settle.png", bmp.height)
-            tplChallenge = IconMatch.prepareMulti(ctx, "icon_challenge.png", bmp.height)
-            tplEventChallenge = IconMatch.prepareMulti(ctx, "icon_event_challenge.png", bmp.height)
+        if (tplW != bmp.width || tplH != bmp.height) {
+            tplWin = IconMatch.prepareMulti(ctx, "icon_win.png", bmp.height, bmp.width)
+            tplSettle = IconMatch.prepareMulti(ctx, "icon_settle.png", bmp.height, bmp.width)
+            tplChallenge = IconMatch.prepareMulti(ctx, "icon_challenge.png", bmp.height, bmp.width)
+            tplEventChallenge = IconMatch.prepareMulti(ctx, "icon_event_challenge.png", bmp.height, bmp.width)
+            tplW = bmp.width
             tplH = bmp.height
-            Logs.add("图标模板就绪 ${bmp.width}x${bmp.height}（尺度 ${tplWin.size} 档）")
+            val n = tplWin.size
+            if (n == 0) Logs.add("图标模板加载失败（assets 缺失？）")
+            else Logs.add("图标模板就绪 ${bmp.width}x${bmp.height}（尺度 $n 档）")
         }
         arrayOf(tplWin, tplSettle, tplChallenge, tplEventChallenge)
     }
 
+    /**
+     * 取一帧。竖屏帧直接丢掉。
+     *
+     * 游戏是横屏的：转屏瞬间（或系统界面短暂回来时）会取到 606x1280 这种竖屏画面，
+     * 用它做匹配 ROI 全错位，还可能把模板缩放算歪、把识别跑崩。等横屏帧就好。
+     */
+    private fun frames(): Bitmap? {
+        val b = Capture.grabber.grab() ?: return null
+        if (b.height > b.width) return null
+        return b
+    }
+
+    /**
+     * 等一帧横屏游戏画面。
+     *
+     * 用户点“开始”时，手机大概率还停在 OASX-M 自己的竖屏界面上，
+     * 这时取的帧是竖的、认不到任何东西。以前直接拿这种帧去匹配，
+     * ROI 会算出非法区间把整轮跑崩（表现就是“点了开始一动不动”）。
+     * 现在先等用户切回游戏，再开始干活；等太久就明确告诉他。
+     */
+    private suspend fun awaitGameFrame(timeoutMs: Long = 60_000): Boolean {
+        val end = System.currentTimeMillis() + timeoutMs
+        var told = false
+        while (running && System.currentTimeMillis() < end) {
+            if (frames() != null) {
+                if (told) Logs.add("已切到游戏画面，开始")
+                return true
+            }
+            if (!told) {
+                status = "等游戏画面"
+                notifyUpdate()
+                Logs.add("请切回游戏横屏画面")
+                told = true
+            }
+            delay(700)
+        }
+        return false
+    }
+
     /** 抓一帧，找胜利鼓 / 结算福袋（返回真实屏幕坐标） */
     private suspend fun findIcons(): Pair<Rect?, Rect?> = withContext(Dispatchers.Default) {
-        val bmp = Capture.grabber.grab() ?: return@withContext (null to null)
+        val bmp = frames() ?: return@withContext (null to null)
         val tpls = ensureTemplates(bmp)
         val gray = IconMatch.toGray(bmp)
         val small = IconMatch.downscale(gray, 4)
@@ -483,7 +540,7 @@ class Engine(private val ctx: Context) {
 
     /** 抓一帧，找活动页右下角那个“挑战”按钮（奶油色菱形） */
     private suspend fun findEventChallenge(): Rect? = withContext(Dispatchers.Default) {
-        val bmp = Capture.grabber.grab() ?: return@withContext null
+        val bmp = frames() ?: return@withContext null
         val tpls = ensureTemplates(bmp)
         val tpl = tpls.getOrNull(3) ?: return@withContext null
         val small = IconMatch.downscale(IconMatch.toGray(bmp), 4)
@@ -526,8 +583,8 @@ class Engine(private val ctx: Context) {
     private class Scored(val hit: Hit, val target: Target)
 
     private suspend fun scan(): List<Scored> = withContext(Dispatchers.Default) {
-        val bmp = Capture.grabber.grab() ?: return@withContext emptyList()
-        val hits = Ocr.scan(bmp, Capture.grabber.scale)
+        val bmp = frames() ?: return@withContext emptyList()
+        val hits = runCatching { Ocr.scan(bmp, Capture.grabber.scale) }.getOrDefault(emptyList())
         val out = ArrayList<Scored>(hits.size)
         for (h in hits) {
             val t = Keywords.classify(h.text, mode) ?: continue
@@ -538,8 +595,8 @@ class Engine(private val ctx: Context) {
 
     /** 原始文字块，不套词表（给弹窗这类特殊判断用） */
     private suspend fun rawHits(): List<Hit> = withContext(Dispatchers.Default) {
-        val bmp = Capture.grabber.grab() ?: return@withContext emptyList()
-        Ocr.scan(bmp, Capture.grabber.scale)
+        val bmp = frames() ?: return@withContext emptyList()
+        runCatching { Ocr.scan(bmp, Capture.grabber.scale) }.getOrDefault(emptyList())
     }
 
     private fun pick(list: List<Scored>, target: Target): Rect? {
@@ -797,7 +854,7 @@ class Engine(private val ctx: Context) {
 
     /** 认右下角那个挑战菱形按钮 */
     private suspend fun findChallengeIcon(): Rect? = withContext(Dispatchers.Default) {
-        val bmp = Capture.grabber.grab() ?: return@withContext null
+        val bmp = frames() ?: return@withContext null
         val tpls = ensureTemplates(bmp)
         val tpl = tpls.getOrNull(2) ?: return@withContext null
         val small = IconMatch.downscale(IconMatch.toGray(bmp), 4)
@@ -835,7 +892,7 @@ class Engine(private val ctx: Context) {
      * 实测：亮 ≈ 饱和度均值 33~59，灰 ≈ 18。
      */
     private suspend fun challengeEnabled(): Boolean = withContext(Dispatchers.Default) {
-        val bmp = Capture.grabber.grab() ?: return@withContext false
+        val bmp = frames() ?: return@withContext false
         val box = Regions.challengeBox()
         val scale = if (Capture.grabber.scale <= 0f) 1f else Capture.grabber.scale
         val l = (box.left * scale).toInt().coerceAtLeast(0)

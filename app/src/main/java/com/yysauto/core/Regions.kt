@@ -89,7 +89,10 @@ object Regions {
 
     fun challengePoint(): Pair<Int, Int> {
         sync()
-        val x = (screenW - screenH * BTN_FROM_RIGHT_H).toInt()
+        // 短边 = 游戏 UI 的缩放基准。横屏时短边是高度（正常情况）；
+        // 万一真拿到竖屏尺寸（转屏瞬间），用短边算才不至于把按钮算到屏幕外面去。
+        val short = minOf(screenW, screenH)
+        val x = (screenW - short * BTN_FROM_RIGHT_H).toInt()
         val y = (screenH * BTN_FROM_TOP_H).toInt()
         return x to y
     }
@@ -102,20 +105,22 @@ object Regions {
 
     fun challengeTapBoxOf(center: Pair<Int, Int>): Rect {
         sync()
-        val hw = (screenH * 0.045f).toInt().coerceAtLeast(8)
-        val hh = (screenH * 0.045f).toInt().coerceAtLeast(8)
+        val short = minOf(screenW, screenH)
+        val hw = (short * 0.045f).toInt().coerceAtLeast(8)
+        val hh = (short * 0.045f).toInt().coerceAtLeast(8)
         val cx = center.first
-        val cy = center.second - (screenH * 0.020f).toInt()
+        val cy = center.second - (short * 0.020f).toInt()
         return Rect(cx - hw, cy - hh, cx + hw, cy + hh)
     }
 
     /** 挑战按钮的取色框（判断灰/亮），覆盖整个菱形 */
     fun challengeBox(): Rect {
         sync()
-        val cx = (screenW - screenH * BTN_FROM_RIGHT_H).toInt()
+        val short = minOf(screenW, screenH)
+        val cx = (screenW - short * BTN_FROM_RIGHT_H).toInt()
         val cy = (screenH * BTN_FROM_TOP_H).toInt()
-        val hw = (screenH * 0.078f).toInt()
-        val hh = (screenH * 0.081f).toInt()
+        val hw = (short * 0.078f).toInt()
+        val hh = (short * 0.081f).toInt()
         return Rect(cx - hw, cy - hh, cx + hw, cy + hh)
     }
 

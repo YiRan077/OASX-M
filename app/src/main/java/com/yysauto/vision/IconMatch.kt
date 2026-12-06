@@ -83,15 +83,17 @@ object IconMatch {
     /**
      * 多尺度准备：同一张模板按几个比例各做一份。
      *
-     * 为什么要多尺度：游戏 UI 的缩放比例和屏幕分辨率不成正比（有的手机 720p，
-     * 有的 1440p，还有三折叠这种），只按 frameH/REF_H 算一个比例，换个机型
-     * 图标大小就对不上，认图分数掉到阈值以下就“认不到”。多试几档，任何手机都能命中。
+     * 缩放基准必须用**短边**，不能用高度。游戏是横屏的，横屏时高度是短边，
+     * 一旦转屏中途取到一帧竖屏画面（606x1280），按高度算就会把模板放大到
+     * 1280/720≈1.78 倍，塞进 151 宽的 1/4 帧里放不下，ROI 夹取区间反转直接抛异常。
+     * 用 min(宽,高) 之后，横竖屏算出来的缩放完全一致。
      */
-    fun prepareMulti(ctx: Context, asset: String, frameH: Int): List<Gray> {
+    fun prepareMulti(ctx: Context, asset: String, frameH: Int, frameW: Int = 0): List<Gray> {
         val bmp = runCatching {
             ctx.assets.open(asset).use { BitmapFactory.decodeStream(it) }
         }.getOrNull() ?: return emptyList()
-        val base = (frameH / REF_H).coerceIn(0.45f, 1.9f)
+        val shortSide = if (frameW > 0) minOf(frameW, frameH) else frameH
+        val base = (shortSide / REF_H).coerceIn(0.45f, 1.9f)
         val out = ArrayList<Gray>(3)
         for (f in floatArrayOf(0.82f, 1.0f, 1.2f)) {
             val k = base * f
@@ -99,18 +101,24 @@ object IconMatch {
             val h = (bmp.height * k).toInt().coerceIn(8, 2048)
             val scaled = if (w == bmp.width && h == bmp.height) bmp
             else Bitmap.createScaledBitmap(bmp, w, h, true)
-            out += downscale(toGray(scaled), DIV)
+            // 缩到 1/4 后必须够大，否则 find() 里 tw<6 会直接返回，白算
+            val g = downscale(toGray(scaled), DIV)
+            if (g.w >= 6 && g.h >= 6) out += g
         }
         return out
     }
 
     /**
      * 多尺度查找：每份模板各找一次，取分数最高的那个。
+     * 比画面还大的模板直接跳过 —— 转屏或换分辨率时缓存可能还没重建，
+     * 这时硬找会算出非法区间（曾经直接抛异常把整轮跑崩）。
      */
     fun findMulti(frame: Gray, tpls: List<Gray>, roiFrac: RectF, threshold: Float): IconHit? {
+        if (tpls.isEmpty()) return null
         var best: IconHit? = null
         for (t in tpls) {
-            val hit = find(frame, t, roiFrac, -1f) ?: continue
+            if (t.w + 2 > frame.w || t.h + 2 > frame.h) continue
+            val hit = runCatching { find(frame, t, roiFrac, -1f) }.getOrNull() ?: continue
             if (best == null || hit.score > best!!.score) best = hit
         }
         return if (best != null && best!!.score >= threshold) best else null
@@ -122,7 +130,13 @@ object IconMatch {
     fun find(frame: Gray, tpl: Gray, roiFrac: RectF, threshold: Float): IconHit? {
         val tw = tpl.w
         val th = tpl.h
-        if (tw < 6 || th < 6 || frame.w < tw || frame.h < th) return null
+        // 尺寸不匹配立刻放弃，绝不能往下走。
+        // 曾经这里只判 frame.w < tw，于是 frame.w-tw 为负/很小时，下面的
+        // coerceIn(l+1, frame.w-tw) 会抛
+        // "Cannot coerce value to an empty range: maximum 102 is less than minimum 103"，
+        // 整轮直接中断 —— 表现就是「点开始后一动不动」。日志实测 maxL=102、l+1=103。
+        if (tw < 6 || th < 6) return null
+        if (frame.w - tw < 2 || frame.h - th < 2) return null
 
         // 模板去均值
         val tz = FloatArray(tw * th)
@@ -138,10 +152,14 @@ object IconMatch {
         tn = sqrt(tn)
         if (tn < 1e-3f) return null
 
-        val l = (roiFrac.left * frame.w).toInt().coerceIn(0, frame.w - tw)
-        val t = (roiFrac.top * frame.h).toInt().coerceIn(0, frame.h - th)
-        val r = (roiFrac.right * frame.w).toInt().coerceIn(l + 1, frame.w - tw)
-        val b = (roiFrac.bottom * frame.h).toInt().coerceIn(t + 1, frame.h - th)
+        // 帧和模板尺寸已经在上面的守卫里校验过，这里直接算区间
+        val maxL = frame.w - tw
+        val maxT = frame.h - th
+        val l = (roiFrac.left * frame.w).toInt().coerceIn(0, maxL)
+        val t = (roiFrac.top * frame.h).toInt().coerceIn(0, maxT)
+        val r = (roiFrac.right * frame.w).toInt().coerceIn(l + 1, maxL)
+        val b = (roiFrac.bottom * frame.h).toInt().coerceIn(t + 1, maxT)
+        if (r <= l || b <= t) return null
 
         // 积分图：O(1) 求窗口均值/方差，先筛掉大片平坦背景
         val iw = frame.w + 1
