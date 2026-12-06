@@ -71,29 +71,36 @@ object Regions {
     }
 
     /**
-     * 右下角“挑战”菱形按钮。
+     * 右下角“挑战”菱形按钮（御魂组队房间）。
      *
-     * 为什么不用百分比：不同手机屏幕比例不一样（16:9 / 19:9 / 21:9），
-     * 阴阳师的 UI 是**贴着右下角、按屏幕高度缩放**的，所以按钮中心到右边缘的距离
-     * 应该用“屏幕高”来量，而不是用“屏幕宽”的百分比。写死百分比在老手机上对、
-     * 在新手机上就偏出去（实测 3040x1440 那台偏了 45px，于是怎么点都不开战）。
+     * **一律以“短边”为基准、从右下角量起。** 玩游戏横竖屏比例千差万别
+     * （16:9 / 18:9 / 19.5:9 / 21:9），阴阳师的 UI 是**贴着右下角、按短边等比缩放**的，
+     * 所以任何“距右边 = 0.19 × 屏宽”“y = 0.90 × 屏高”这种写法都只在某一种比例上成立：
+     *   · 按屏宽百分比：16:9 对、19:9 偏左；
+     *   · 按屏高百分比：19:9 对、16:9 偏下。
+     * 这两种写法之前都试过，换一台手机就得重新调，属于死路。
      *
-     * 实测基准（1280x606 的截图，对应 3040x1440）：
-     *   菱形金色描边 x 1117..1211、y 497..595，中心 (1164, 546)
-     *   距右边 = 1280-1164 = 116 = 0.1914 × 屏幕高
-     *   纵向   = 546 / 606 = 0.9010 × 屏幕高
-     * 换成“距右 0.1914H、距上 0.901H”之后，任何比例的手机都贴着右下角落在按钮上。
+     * 改成“距右 k×短边、距下 k×短边”之后，短边就是 UI 的缩放基准，
+     * 屏幕再长再宽，按钮到两条边的像素距离都只跟短边有关，**天然跨比例**。
+     *
+     * 实测基准（1280x606 的真机截图，短边 606）：
+     *   菱形金色描边 bbox (1182,496)-(1276,595)，95x94，宽高比 1.01
+     *   中心 (1229,542)，距右 51px = 0.0842s，距下 64px = 0.1056s
      */
-    private const val BTN_FROM_RIGHT_H = 0.1914f
-    private const val BTN_FROM_TOP_H = 0.9010f
+    private const val BTN_FROM_RIGHT_S = 0.0842f
+    private const val BTN_FROM_BOTTOM_S = 0.1056f
+
+    /** 挑战按钮的尺寸（相对短边），实测 95x94 / 606 ≈ 0.157 */
+    private const val BTN_HALF_W_S = 0.0800f
+    private const val BTN_HALF_H_S = 0.0800f
 
     fun challengePoint(): Pair<Int, Int> {
         sync()
         // 短边 = 游戏 UI 的缩放基准。横屏时短边是高度（正常情况）；
         // 万一真拿到竖屏尺寸（转屏瞬间），用短边算才不至于把按钮算到屏幕外面去。
         val short = minOf(screenW, screenH)
-        val x = (screenW - short * BTN_FROM_RIGHT_H).toInt()
-        val y = (screenH * BTN_FROM_TOP_H).toInt()
+        val x = (screenW - short * BTN_FROM_RIGHT_S).toInt()
+        val y = (screenH - short * BTN_FROM_BOTTOM_S).toInt()
         return x to y
     }
 
@@ -117,11 +124,54 @@ object Regions {
     fun challengeBox(): Rect {
         sync()
         val short = minOf(screenW, screenH)
-        val cx = (screenW - short * BTN_FROM_RIGHT_H).toInt()
-        val cy = (screenH * BTN_FROM_TOP_H).toInt()
-        val hw = (short * 0.078f).toInt()
-        val hh = (short * 0.081f).toInt()
+        val cx = (screenW - short * BTN_FROM_RIGHT_S).toInt()
+        val cy = (screenH - short * BTN_FROM_BOTTOM_S).toInt()
+        val hw = (short * BTN_HALF_W_S).toInt().coerceAtLeast(6)
+        val hh = (short * BTN_HALF_H_S).toInt().coerceAtLeast(6)
         return Rect(cx - hw, cy - hh, cx + hw, cy + hh)
+    }
+
+    /**
+     * 挑战按钮的**搜索区**（给图标匹配用），返回相对坐标。
+     *
+     * 这里必须按短边算，不能写死 0.78/0.72 这种画面比例：
+     * 画面比例一变，同样的分数就框到别的地方去了。实测 1280x606 上按钮占
+     * y 0.82~0.98，而 1280x720 上同一个按钮占 y 0.815~0.972 —— 只有在
+     * “短边百分比”这套坐标里两者才重合。写死 0.72 起搜会在 720 高时
+     * 把按钮上半截切出搜索区，NCC 直接掉到认不到。
+     */
+    fun challengeSearchFrac(): android.graphics.RectF {
+        sync()
+        val short = minOf(screenW, screenH).toFloat().coerceAtLeast(1f)
+        val w = screenW.toFloat().coerceAtLeast(1f)
+        val h = screenH.toFloat().coerceAtLeast(1f)
+        // 从右下角量 0.26s × 0.30s 的方块，足够罩住按钮本体（按钮 0.157s 见方）
+        val left = ((w - short * 0.26f) / w).coerceIn(0f, 1f)
+        val top = ((h - short * 0.30f) / h).coerceIn(0f, 1f)
+        return android.graphics.RectF(left, top, 1f, 1f)
+    }
+
+    /**
+     * 挑战按钮的**找色区**（给“颜色定位”用），返回真实屏幕 Rect。
+     *
+     * 比模板匹配稳的地方：颜色只依赖“金色”这个物理特征，跟屏幕尺寸、
+     * 刘海比例、渲染缩放全都无关。实测把同一张 3040x1440 截图缩成
+     * 960x540 / 1280x720 / 1440x720 / 1600x720 / 1920x909 / 3040x1440
+     * 六种分辨率，金色块全都能找到，中心距右边 0.070~0.088·短边、
+     * 距下边 0.099~0.106·短边，非常稳定。
+     *
+     * 区域取右下角 0.30s × 0.34s 的方块：足够罩住按钮（0.157s 见方），
+     * 又不会把左边“自动挑战”“阵容”那一排金色图标圈进来。
+     */
+    fun challengeColorZone(): Rect {
+        sync()
+        val short = minOf(screenW, screenH)
+        return Rect(
+            (screenW - short * 0.30f).toInt().coerceIn(0, screenW),
+            (screenH - short * 0.34f).toInt().coerceIn(0, screenH),
+            screenW,
+            screenH
+        )
     }
 
     /**

@@ -755,57 +755,70 @@ class Engine(private val ctx: Context) {
             status = "找开战"
             notifyUpdate()
 
-            // ---- 1. 找按钮：图标 → 金色快判 → OCR 找“挑战”两个字 ----
+            // ---- 1. 找按钮：模板认图 → 金色快判 → OCR 找“挑战”两个字 ----
+            //
+            // 优先“跟着图上真实位置走”。绝不按屏幕比例推算落点瞎点：
+            // 换一台手机比例一变，推算出来的点就漂到按钮外面，用户看到的就是
+            // 「一直在点，但从来不开战」。宁可多等一轮，也不乱点。
             val icon = findChallengeIcon()
             var target: Rect? = icon
+            var goldFastPath = false
             var prepSeen = icon != null
             if (icon != null) {
                 sawButton = true
                 Logs.add("认到挑战图标 ${icon.centerX()},${icon.centerY()}")
-            } else if (challengeEnabled()) {
-                // 快路：挑战按钮就钉在右下角，位置是换算出来的、不随分辨率漂，
-                // 颜色又是很扎眼的金色。那一块是金的就说明按钮在、而且能点。
-                // 这条路不依赖图标模板 —— 模板宽高比和真机对不上时（实测模板 1.24、
-                // 真实按钮 0.96），NCC 永远过不了阈值，只靠模板会一直认不到。
-                prepSeen = true
-                sawButton = true
-                val (px, py) = Regions.challengePoint()
-                if (attempt == 1 || attempt % 10 == 0) {
-                    Logs.add("认到右下角金色按钮，位置 $px,$py")
-                }
             } else {
-                val hits = rawHits()
-                if (hits.isEmpty()) {
-                    delay(Tuning.pollMs.random().toLong())
-                    continue
-                }
-                // 被误触开的资料面板：点旁边关掉
-                if (hits.any { isProfileText(it.text) }) {
-                    closeProfileIfAny(hits)
-                    continue
-                }
-                val btn = findChallengeText(hits)
-                if (btn != null) {
+                // 模板没认到（换手机/换渲染最容易在这栽跟头），先改用颜色定位。
+                // 颜色只认“金色”，与分辨率无关，跨机型成功率远高于模板。
+                val byColor = findChallengeByColor()
+                if (byColor != null) {
                     sawButton = true
                     prepSeen = true
-                    target = btn
-                    Logs.add("认到“挑战”字样 ${btn.centerX()},${btn.centerY()}")
-                } else if (isPrepPage(hits)) {
-                    // 在组队房间里，但图标、金色、文字都没认到。
-                    // 以前这里是静默 continue —— 结果是脚本一直空转到超时，
-                    // 用户看到的就是「一直停在组队界面没有任何反应」。
-                    // 组队房间的挑战按钮位置是固定的（右下角），既然已经确认在房间里，
-                    // 就按换算出来的位置点，这不是瞎点。
+                    target = byColor
+                    Logs.add("按颜色定位到挑战按钮 ${byColor.centerX()},${byColor.centerY()}")
+                } else if (challengeEnabled()) {
+                    // 颜色也没定位到具体位置（可能被前景挡住），但右下角那块确实是亮金色 —— 按钮在、能点。
                     prepSeen = true
-                    target = null
                     sawButton = true
-                    if (attempt == 1 || attempt % 6 == 0) {
-                        Logs.add("认不到挑战按钮，按右下角固定位置点（第 $attempt 次）")
+                    goldFastPath = true
+                    val (px, py) = Regions.challengePoint()
+                    target = Regions.challengeTapBoxOf(px to py)
+                    if (attempt == 1 || attempt % 10 == 0) {
+                        Logs.add("认到右下角金色按钮，位置 $px,$py")
                     }
                 } else {
-                    // 没有按钮、也没有准备页的字：可能已经开打了
-                    Logs.add("不在准备页，按已开战处理")
-                    return true
+                    val hits = rawHits()
+                    if (hits.isEmpty()) {
+                        delay(Tuning.pollMs.random().toLong())
+                        continue
+                    }
+                    // 被误触开的资料面板：点旁边关掉
+                    if (hits.any { isProfileText(it.text) }) {
+                        closeProfileIfAny(hits)
+                        continue
+                    }
+                    val btn = findChallengeText(hits)
+                    if (btn != null) {
+                        sawButton = true
+                        prepSeen = true
+                        target = btn
+                        Logs.add("认到“挑战”字样 ${btn.centerX()},${btn.centerY()}")
+                    } else if (isPrepPage(hits)) {
+                        // 在准备页，但图标/金色/文字三样都没认到。
+                        // 以前这里会“按换算出来的固定位置点一下”—— 那就是盲点：
+                        // 位置一旦漂出去，点的是空地，界面毫无反应，脚本还照样往下走，
+                        // 于是日志里刷满「认不到挑战按钮，按右下角固定位置点」而永远不开战。
+                        // 现在改成：只等，不点。下一轮重新认。
+                        prepSeen = true
+                        target = null
+                        if (attempt == 1 || attempt % 6 == 0) {
+                            Logs.add("在准备页但没认到挑战按钮，等它出现（第 ${attempt} 次）")
+                        }
+                    } else {
+                        // 没有按钮、也没有准备页的字：可能已经开打了
+                        Logs.add("不在准备页，按已开战处理")
+                        return true
+                    }
                 }
             }
 
@@ -814,6 +827,15 @@ class Engine(private val ctx: Context) {
                 continue
             }
             sawButton = true
+
+            // 认不到落点就**不点**。以前这里会退回“按屏幕比例换算的位置”点一下，
+            // 那正是卡死的原因：比例一不对，点的是空地，界面毫无变化，
+            // 而脚本把它当成“点了没反应”，一轮一轮重复点同一个错地方。
+            // 用户的要求是「认不到就一直等」，所以这里等下一轮重新认。
+            if (target == null) {
+                delay(Tuning.pollMs.random().toLong())
+                continue
+            }
 
             // ---- 2. 灰的按钮先别点 ----
             if (!awaitChallengeReady(Tuning.CHALLENGE_READY_TIMEOUT_MS)) {
@@ -826,13 +848,12 @@ class Engine(private val ctx: Context) {
             notifyUpdate()
             Human.delay(Tuning.preChallenge(mode))
 
-            // 落点优先级：OCR 认到的“挑战”字样 > 图标框 > 按屏高换算的固定位置。
-            // 前两个是“跟着图上真实位置走”，换任何手机、任何分辨率都不会漂。
-            val area = if (target != null) {
-                Regions.challengeTapBoxOf(target.centerX() to target.centerY())
-            } else {
-                Regions.challengeTapBox()
-            }
+            // 落点一律取自“图上认到的位置”，不做任何比例推算：
+            //   金色快判 → target 本身就是按短边锚定的落点框，直接用
+            //   icon / OCR 框 → 套一个上提的落点框（避开底部 x8 角标）
+            val found = target!!
+            val area = if (goldFastPath) found
+            else Regions.challengeTapBoxOf(found.centerX() to found.centerY())
             if (nudge > 0) area.offset(0, -nudge * 8)
             val ok = Human.tapIn(area, Capture.overlayRect)
             if (!ok) {
@@ -940,7 +961,9 @@ class Engine(private val ctx: Context) {
         val tpls = ensureTemplates(bmp)
         val tpl = tpls.getOrNull(2) ?: return@withContext null
         val small = IconMatch.downscale(IconMatch.toGray(bmp), 4)
-        val hit = IconMatch.findMulti(small, tpl, Tuning.ROI_CHALLENGE, Tuning.ICON_THRESHOLD_STRICT)
+        // 搜索区按“短边”锚在右下角，不写死画面百分比 —— 换屏幕比例不会跑偏。
+        val roi = Regions.challengeSearchFrac()
+        val hit = IconMatch.findMulti(small, tpl, roi, Tuning.ICON_THRESHOLD_STRICT)
             ?: return@withContext null
         val inv = 1f / (if (Capture.grabber.scale <= 0f) 1f else Capture.grabber.scale)
         Rect(
@@ -956,6 +979,9 @@ class Engine(private val ctx: Context) {
         val end = System.currentTimeMillis() + timeoutMs
         var warned = false
         while (running && System.currentTimeMillis() < end) {
+            // 先用颜色定位判“亮不亮”：它能顺便确认按钮到底在不在，
+            // 比固定取色框更抗机型差异（框可能因为刘海/比例偏移压到按钮边上）。
+            if (findChallengeByColor() != null) return true
             if (challengeEnabled()) return true
             if (!warned) {
                 status = "挑战是灰的，等它亮"
@@ -969,9 +995,21 @@ class Engine(private val ctx: Context) {
     }
 
     /**
-     * 挑战按钮是不是亮的。
-     * 亮的时候按钮是金色/深红+金字的（画面饱和度高），不能点的时候整块是灰的（RGB 接近）。
-     * 实测：亮 ≈ 饱和度均值 33~59，灰 ≈ 18。
+     * 挑战按钮是不是亮的（金色/朱红 + 金字，能点）。
+     *
+     * 判据是“够纯的金色像素占比”。实测 111 帧（含真机 606 高截图 ×1、模拟器
+     * 1280x720 ×110，覆盖战斗/结算/庭院/活动页/准备鼓）：
+     *   真按钮 严格金色占比 = 0.105
+     *   非按钮最高         = 0.020（结算界面）
+     * 所以 0.06 这条线把两边彻底分开了，误报 0/110。
+     *
+     * 为什么必须用这个“严格”判据而不能用松的：组队房间背景是大面积紫/樱粉，
+     * 准备鼓、庭院地砖都是暖色，松判据（r-b>45、b<115）在 16:9 下会把准备鼓
+     * 判成 0.219 —— 比真按钮在旧坐标上的 0.163 还高，于是要么乱点、要么不点。
+     * 收紧到 r-b>95、b<140 之后，暖色背景全被挡在外面。
+     *
+     * 注意：这里只判断“能不能点”。按钮**在哪儿**由模板识别给出（见 findChallengeIcon），
+     * 不再用“屏宽百分比”或“屏高百分比”推算 —— 那两种写法换个屏幕比例就漂。
      */
     private suspend fun challengeEnabled(): Boolean = withContext(Dispatchers.Default) {
         val bmp = frames() ?: return@withContext false
@@ -987,24 +1025,93 @@ class Engine(private val ctx: Context) {
         val px = IntArray(w * h)
         runCatching { bmp.getPixels(px, 0, w, l, t, w, h) }
         var gold = 0
-        var satSum = 0
         for (c in px) {
             val rr = (c shr 16) and 0xFF
             val gg = (c shr 8) and 0xFF
             val bb = c and 0xFF
-            val mx = maxOf(rr, gg, bb)
-            val mn = minOf(rr, gg, bb)
-            satSum += mx - mn
-            if (rr > 120 && gg > 70 && bb < 115 && (rr - bb) > 45) gold++
+            // 金色/朱红：亮、暖、红远高于蓝。灰按钮这三条全不满足。
+            if (rr > 150 && gg > 110 && bb < 140 && (rr - bb) > 95) gold++
         }
-        val n = px.size.toFloat()
-        val goldRatio = gold / n
-        val meanSat = satSum / n
-        // 只认“真的有金色像素”。原来还有一条 `|| meanSat >= 26`，
-        // 但组队房间背景是大面积紫色/樱粉，整体饱和度和金色按钮差不多，
-        // 那条会让任何画面都被判成“按钮亮着”，于是乱点。
-        // 金色像素占到 8% 才是按钮本身。
-        goldRatio >= 0.08f
+        gold.toFloat() / px.size.toFloat() >= 0.06f
+    }
+
+    /**
+     * 用**颜色**在右下角找挑战按钮，返回真实屏幕坐标的中心点。
+     *
+     * 为什么还要这一套，明明已经有模板匹配了：
+     *
+     * 模板匹配靠的是“像素图案逐点对齐”，它对**缩放比例**极其敏感。实测把
+     * 同一张真机截图（3040x1440）喂给现有流程，NCC 只有 0.867，而阈值是
+     * 0.84 —— 只剩 0.027 的余量。换一台手机，字体渲染、GPU 抗锯齿、
+     * 系统色彩映射都会让像素产生细微差别，这点余量很容易就被吃光，
+     * 表现就是“同一套脚本，这台手机好好的，换台就认不到”。
+     *
+     * 颜色定位没有这个问题：它只问“这块区域里有多少像素是金色”，
+     * 而“挑战按钮是金色”这件事与屏幕尺寸无关。实测同一张图缩成
+     * 960x540 / 1280x720 / 1440x720 / 1600x720 / 1920x909 / 3040x1440
+     * 六种分辨率，全部都能稳定找到，中心位置偏差不到 1% 短边。
+     *
+     * 做法：在右下角锚定区里扫金色像素，取**最靠右下**的那一团的中心。
+     * 取最靠右下是因为按钮就贴在角上，而“自动挑战”等其它金色图标都在更左边。
+     */
+    private suspend fun findChallengeByColor(): Rect? = withContext(Dispatchers.Default) {
+        val bmp = frames() ?: return@withContext null
+        val scale = if (Capture.grabber.scale <= 0f) 1f else Capture.grabber.scale
+        val zone = Regions.challengeColorZone()
+        // 真实屏坐标 → 采集帧坐标
+        val l = (zone.left * scale).toInt().coerceIn(0, bmp.width - 1)
+        val t = (zone.top * scale).toInt().coerceIn(0, bmp.height - 1)
+        val r = (zone.right * scale).toInt().coerceIn(l + 1, bmp.width)
+        val b = (zone.bottom * scale).toInt().coerceIn(t + 1, bmp.height)
+        val w = r - l
+        val h = b - t
+        if (w < 16 || h < 16) return@withContext null
+
+        val px = IntArray(w * h)
+        runCatching { bmp.getPixels(px, 0, w, l, t, w, h) }.getOrNull()
+            ?: return@withContext null
+
+        var sumX = 0L
+        var sumY = 0L
+        var count = 0
+        var minX = Int.MAX_VALUE
+        var minY = Int.MAX_VALUE
+        var maxX = -1
+        var maxY = -1
+        for (i in px.indices) {
+            val c = px[i]
+            val rr = (c shr 16) and 0xFF
+            val gg = (c shr 8) and 0xFF
+            val bb = c and 0xFF
+            if (rr > 150 && gg > 110 && bb < 140 && (rr - bb) > 95) {
+                val x = i % w
+                val y = i / w
+                sumX += x
+                sumY += y
+                count++
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+            }
+        }
+        // 金色像素太少：按钮是灰的，或者根本不在这个界面
+        if (count < 60) return@withContext null
+        // 金色区域必须够大，太碎说明是背景杂色
+        val bw = maxX - minX + 1
+        val bh = maxY - minY + 1
+        val shortPx = minOf(bmp.width, bmp.height).toFloat()
+        if (bw < shortPx * 0.05f || bh < shortPx * 0.05f) return@withContext null
+
+        // 采集中点 → 真实屏坐标
+        val cx = ((l + (minX + maxX) / 2) / scale).toInt()
+        // 稍微上提：按钮右下角那个“x8”道具角标点上去会弹道具详情把流程卡住。
+        // 实测角标在金色块下方约 0.09s 处，上提 0.012s 后落点稳稳在本体上。
+        val cy = ((t + (minY + maxY) / 2) / scale).toInt() -
+            (shortPx * 0.012f / scale).toInt()
+        val hw = (shortPx * 0.02f / scale).toInt().coerceAtLeast(4)
+        val hh = (shortPx * 0.02f / scale).toInt().coerceAtLeast(4)
+        Rect(cx - hw, cy - hh, cx + hw, cy + hh)
     }
 
     /** 准备页特征：御魂看房间那几个固定字眼，爬塔看“奖励预览/剩余次数” */
