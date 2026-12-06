@@ -248,14 +248,23 @@ class Engine(private val ctx: Context) {
                     closeProfileIfAny(hits)
                     continue
                 }
-                // 有的活动打完直接回活动页，没有结算屏：看到准备页就当这场结束
-                if (winDone && isPrepPage(hits)) {
+                // 有的活动打完直接回活动页，没有结算屏：看到准备页就当这场结束。
+                // 这里必须用严格版：宽松版只要出现“挑战”两个字就算准备页，
+                // 而结算界面右下角那行“点击屏幕继续”附近很容易被 OCR 拼出“挑战”，
+                // 一误判就直接 return true，等于把**没结算的这场**当成打完了。
+                if (winDone && isPrepPageStrict(hits)) {
                     Logs.add("打完直接回到准备页，这场算完成")
                     return true
                 }
                 // 兜底：那行“点击屏幕继续”就是打完的那屏。
                 // 真机战斗里也偶尔会把别的字认成这样，所以要求：不在战斗界面 + 连续两次确认。
-                if (!winDone && now - lastTextTap > 4_000) {
+                //
+                // 【重要】这里以前带了 !winDone 条件，结果是个死锁：
+                // 胜利屏靠这句话点掉后 winDone 变 true，接着进结算屏，
+                // 如果福袋没认到（底部被屏幕边缘切掉就会），这句话又被 !winDone 挡住，
+                // 于是既不点也不退，一直挂到超时 —— 用户看到的就是“点完停在结算界面”。
+                // 现在 winDone 之后照样允许靠这句话往下推。
+                if (now - lastTextTap > 4_000) {
                     val prompt = promptHit(hits)
                     promptStreak = if (prompt != null) promptStreak + 1 else 0
                     if (prompt != null && promptStreak >= 2) {
@@ -267,8 +276,10 @@ class Engine(private val ctx: Context) {
                         Human.delay(if (textTaps <= 1) Tuning.winClickMs else Tuning.settleClickMs(mode))
                         lastTextTap = now
                         if (textTaps <= 1) {
-                            // 第一屏（胜利）：点一次就够，接着等结算
-                            tapSettleZone()
+                            // 第一屏（胜利）：点一次就够，接着等结算。
+                            // 渠道服这行字在右下角、官服在中间，位置不固定，
+                            // 所以有识别框就直接点那行字本身，别用写死的区域。
+                            Human.tapIn(prompt.rect, Capture.overlayRect)
                             winDone = true
                             continue
                         }
@@ -348,7 +359,10 @@ class Engine(private val ctx: Context) {
         val w = Regions.screenW
         val h = Regions.screenH
         return hits.filter { closeToContinue(it.text) }
-            .filter { it.rect.width() >= w * 0.07f && it.rect.height() >= h * 0.012f }
+            // 门槛别卡太死：渠道服那行“点击屏幕继续”在右下角，字号比官服小，
+            // 用户截图里宽度只有屏幕的 7.8%，原来的 0.07 是贴着线过的，
+            // 换台机器就可能认不到，直接漏掉这一屏。
+            .filter { it.rect.width() >= w * 0.045f && it.rect.height() >= h * 0.010f }
             .filter { it.rect.centerY() >= h * 0.45f }
             .maxByOrNull { it.rect.width().toLong() * it.rect.height() }
     }
@@ -516,6 +530,38 @@ class Engine(private val ctx: Context) {
             delay(700)
         }
         return false
+    }
+
+    /** 只认福袋，用来快速判断“这帧是不是结算界面”（比 findIcons 便宜） */
+    private suspend fun findSettleBagFast(): Boolean = withContext(Dispatchers.Default) {
+        val bmp = frames() ?: return@withContext false
+        val tpls = ensureTemplates(bmp)
+        val small = IconMatch.downscale(IconMatch.toGray(bmp), 4)
+        IconMatch.findMulti(small, tpls[1], Tuning.ROI_SETTLE, Tuning.ICON_THRESHOLD) != null
+    }
+
+    /**
+     * 严格版准备页判据。
+     *
+     * 和 isPrepPage 的区别：**不接受**孤零零一个“挑战”。
+     * 结算界面底部常驻“点击屏幕继续”，OCR 有时会把附近零碎字拼出含“挑战”的块，
+     * 用宽松版就会把结算界面判成准备页，导致永远不点、卡死在结算画面。
+     * 这里只有出现组队房间专属的字眼才算。
+     */
+    private fun isPrepPageStrict(hits: List<Hit>): Boolean {
+        if (isBattleFrame(hits)) return false
+        val texts = hits.map { it.text.replace(" ", "") }
+        if (mode == Mode.EVENT) {
+            return texts.any {
+                it.contains("奖励预览") || it.contains("必定双倍") || it.contains("剩余次数")
+            }
+        }
+        val strong = texts.count {
+            it.contains("自动离开") || it.contains("自动开始") ||
+                it.contains("自动挑战") || it.contains("协战队伍") ||
+                it.contains("仅邀请") || it.contains("不公开")
+        }
+        return strong >= 1
     }
 
     /** 抓一帧，找胜利鼓 / 结算福袋（返回真实屏幕坐标） */
@@ -709,13 +755,24 @@ class Engine(private val ctx: Context) {
             status = "找开战"
             notifyUpdate()
 
-            // ---- 1. 找按钮：图标优先（快），认不到再 OCR 找“挑战”两个字 ----
+            // ---- 1. 找按钮：图标 → 金色快判 → OCR 找“挑战”两个字 ----
             val icon = findChallengeIcon()
             var target: Rect? = icon
             var prepSeen = icon != null
             if (icon != null) {
                 sawButton = true
                 Logs.add("认到挑战图标 ${icon.centerX()},${icon.centerY()}")
+            } else if (challengeEnabled()) {
+                // 快路：挑战按钮就钉在右下角，位置是换算出来的、不随分辨率漂，
+                // 颜色又是很扎眼的金色。那一块是金的就说明按钮在、而且能点。
+                // 这条路不依赖图标模板 —— 模板宽高比和真机对不上时（实测模板 1.24、
+                // 真实按钮 0.96），NCC 永远过不了阈值，只靠模板会一直认不到。
+                prepSeen = true
+                sawButton = true
+                val (px, py) = Regions.challengePoint()
+                if (attempt == 1 || attempt % 10 == 0) {
+                    Logs.add("认到右下角金色按钮，位置 $px,$py")
+                }
             } else {
                 val hits = rawHits()
                 if (hits.isEmpty()) {
@@ -733,7 +790,19 @@ class Engine(private val ctx: Context) {
                     prepSeen = true
                     target = btn
                     Logs.add("认到“挑战”字样 ${btn.centerX()},${btn.centerY()}")
-                } else if (!isPrepPage(hits)) {
+                } else if (isPrepPage(hits)) {
+                    // 在组队房间里，但图标、金色、文字都没认到。
+                    // 以前这里是静默 continue —— 结果是脚本一直空转到超时，
+                    // 用户看到的就是「一直停在组队界面没有任何反应」。
+                    // 组队房间的挑战按钮位置是固定的（右下角），既然已经确认在房间里，
+                    // 就按换算出来的位置点，这不是瞎点。
+                    prepSeen = true
+                    target = null
+                    sawButton = true
+                    if (attempt == 1 || attempt % 6 == 0) {
+                        Logs.add("认不到挑战按钮，按右下角固定位置点（第 $attempt 次）")
+                    }
+                } else {
                     // 没有按钮、也没有准备页的字：可能已经开打了
                     Logs.add("不在准备页，按已开战处理")
                     return true
@@ -841,15 +910,28 @@ class Engine(private val ctx: Context) {
 
     /**
      * 这一帧是不是还在准备页/房间。
-     * 便宜、不 OCR：右下角挑战按钮还在，或者右下角那块按钮取色框明显是亮色按钮。
-     * 用来给“认到胜利鼓/福袋”做保险丝，防止在准备页白记一场。
+     *
+     * 只用来当“认到胜利鼓/福袋”的保险丝。所以判据要够硬，
+     * 宁可漏判（不拦）也不要误判成准备页 —— 误判的后果是**永远不点**，
+     * 卡在结算界面白等，比偶尔误点一下严重得多。
+     *
+     * 曾经的坑：结算界面底下常驻一行“点击屏幕继续”，OCR 还会把附近零碎字
+     * 拼出含“挑战”的块，于是每次都被判成准备页，鼓和福袋全被否掉，
+     * 表现就是「开战正常，然后永远卡在结算画面」（用户截图里那串
+     * “这帧像准备页，结算图案先不信”就是这么来的）。
      */
     private suspend fun looksLikePrepPage(): Boolean {
+        // 结算界面有福袋、有“点击屏幕继续”，这些是准备页绝对不会有的。
+        // 先排除掉，后面才敢用文字判准备页。
+        if (findSettleBagFast()) return false
+
+        // 图标命中：最直接的准备页证据
         if (findChallengeIcon() != null) return true
-        // 图标模板在手机上可能认不到，再看一眼“准备页才有的那行字”
+
+        // 文字：用严格版判据（必须有房间专属字眼，不接受孤零零一个“挑战”）
         val hits = runCatching { rawHits() }.getOrDefault(emptyList())
         if (hits.isEmpty()) return false
-        return isPrepPage(hits)
+        return isPrepPageStrict(hits)
     }
 
     /** 认右下角那个挑战菱形按钮 */
@@ -918,7 +1000,11 @@ class Engine(private val ctx: Context) {
         val n = px.size.toFloat()
         val goldRatio = gold / n
         val meanSat = satSum / n
-        goldRatio >= 0.08f || meanSat >= 26f
+        // 只认“真的有金色像素”。原来还有一条 `|| meanSat >= 26`，
+        // 但组队房间背景是大面积紫色/樱粉，整体饱和度和金色按钮差不多，
+        // 那条会让任何画面都被判成“按钮亮着”，于是乱点。
+        // 金色像素占到 8% 才是按钮本身。
+        goldRatio >= 0.08f
     }
 
     /** 准备页特征：御魂看房间那几个固定字眼，爬塔看“奖励预览/剩余次数” */
