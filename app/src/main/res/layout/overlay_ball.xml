@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/ballRoot"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:padding="2dp">
+
+    <FrameLayout
+        android:id="@+id/ball"
+        android:layout_width="42dp"
+        android:layout_height="42dp"
+        android:alpha="0.45"
+        android:background="@drawable/bg_ball">
+
+        <ImageView
+            android:id="@+id/imgBall"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_margin="5dp"
+            android:contentDescription="@string/app_name"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ball_logo" />
+
+        <TextView
+            android:id="@+id/txtBall"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:maxLines="1"
+            android:text=""
+            android:textColor="?attr/cText"
+            android:textSize="9sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+    </FrameLayout>
+</FrameLayout>

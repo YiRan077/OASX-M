@@ -1,0 +1,986 @@
+package com.yysauto.core
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Rect
+import com.yysauto.service.AutoAccessibilityService
+import com.yysauto.service.Capture
+import com.yysauto.util.Logs
+import com.yysauto.util.Mode
+import com.yysauto.util.Prefs.rhythm
+import com.yysauto.vision.Gray
+import com.yysauto.vision.Hit
+import com.yysauto.vision.IconMatch
+import com.yysauto.vision.Keywords
+import com.yysauto.vision.Ocr
+import com.yysauto.vision.Target
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.random.Random
+
+/**
+ * 刷取引擎。
+ *
+ * 御魂（队长/队员）走“认图”这一条路：
+ *   战斗结束 → 认到胜利鼓 → 随机 0~1 秒点一下屏幕继续
+ *           → 认到结算福袋 → 随机 0~4 秒再点一下 → 算一场完成
+ * 认不到就只等，绝不乱点（之前就是乱点把界面点飞了）。
+ *
+ * 爬塔走原来的按钮识别：认到“挑战/开战”点进去，打完再认结算按钮。
+ */
+class Engine(private val ctx: Context) {
+
+    /**
+     * 两次“顺手做一次 OCR”之间至少隔这么久。
+     * 全屏 OCR 比认图慢一个数量级，轮询里混着做会把整轮拖得一顿一顿的。
+     */
+    private val OCR_GAP_MS = 2_200L
+
+    @Volatile
+    var running = false
+        private set
+
+    @Volatile
+    var done = 0
+        private set
+
+    var total = 0
+        private set
+
+    var mode: String = Mode.DEFAULT
+
+    @Volatile
+    var status: String = "待机"
+        private set
+
+    var onUpdate: (() -> Unit)? = null
+
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var job: Job? = null
+
+    private var lastChallenge: Rect? = null
+    private var nextRestAt = 0
+
+    // 图标模板按当前画面尺寸缓存，换分辨率时重建
+    private var tplWin: Gray? = null
+    private var tplSettle: Gray? = null
+    private var tplChallenge: Gray? = null
+    private var tplEventChallenge: Gray? = null
+    private var tplH = -1
+
+    fun start(mode: String, total: Int) {
+        if (running) return
+        if (!AutoAccessibilityService.ready) {
+            Logs.add("没开无障碍点击服务，无法开始")
+            return
+        }
+        if (!Capture.running) {
+            Logs.add("录屏没开，无法识别画面")
+            return
+        }
+        this.mode = mode
+        this.total = total.coerceAtLeast(1)
+        this.done = 0
+        this.status = "启动中"
+        Tuning.rhythm = ctx.rhythm
+        this.nextRestAt = Tuning.restEveryRounds.random()
+        running = true
+        notifyUpdate()
+
+        val initialIdle = Random.nextLong(400, 1600)
+        job = scope.launch {
+            Logs.add("开始：${Mode.label(mode)} ${this@Engine.total} 次")
+            delay(initialIdle)
+            try {
+                when (mode) {
+                    Mode.EVENT -> loopEvent()
+                    Mode.OROCHI_CAPTAIN -> loopOrochi(captain = true)
+                    Mode.OROCHI_MEMBER -> loopOrochi(captain = false)
+                }
+                if (done >= total) finish("已刷完 $done 次")
+            } catch (_: CancellationException) {
+                // 手动停止，状态已在 stop() 里写过
+            } catch (t: Throwable) {
+                finish("异常：${t.message}")
+            } finally {
+                running = false
+                job = null
+                notifyUpdate()
+            }
+        }
+    }
+
+    /** 手动停止：立即打断当前的等待 */
+    fun stop(reason: String? = null) {
+        if (!running) return
+        running = false
+        status = reason ?: "手动停止"
+        Logs.add(status)
+        job?.cancel()
+        job = null
+        notifyUpdate()
+    }
+
+    /**
+     * 内部终止（识别失败/超时）。不取消协程，所有等待循环都会因 running=false 自己退出。
+     */
+    private fun finish(reason: String) {
+        running = false
+        status = reason
+        Logs.add(reason)
+        notifyUpdate()
+    }
+
+    private fun notifyUpdate() {
+        onUpdate?.invoke()
+    }
+
+    // ---------------- 当期爬塔 ----------------
+
+    private suspend fun loopEvent() {
+        var sinceRest = 0
+        while (running && done < total) {
+            if (!startBattle()) {
+                if (running) finish("开战没点进去，已停止")
+                return
+            }
+
+            // 结算界面和御魂通用：认胜利鼓 → 点一下；认结算福袋 → 再点一下
+            if (!winThenSettle(timeoutMs = 120_000)) {
+                if (running) finish("等不到结算界面，已停止")
+                return
+            }
+
+            done++
+            sinceRest++
+            notifyUpdate()
+            Logs.add("第 $done/$total 次完成")
+            Human.delay(Tuning.AFTER_SETTLE_GRACE_MS)
+            maybeMidPause()
+
+            if (done >= total) return
+
+            // 需求 2：每刷完随机 20~30 场休息 1~4 分钟，然后自动继续
+            if (sinceRest >= nextRestAt) {
+                rest(Tuning.restDurationMs.random(), "连续刷了 $sinceRest 场，休息")
+                sinceRest = 0
+                nextRestAt = Tuning.restEveryRounds.random()
+            }
+        }
+    }
+
+    /**
+     * 一场打完之后的那几下：
+     *   认到胜利鼓 → 随机 0~1 秒 → 点一下屏幕继续
+     *   认到结算福袋 → 随机 0~4 秒 → 再点一下
+     *
+     * 胜利界面有时一闪就过去了，所以两个图标一起盯着：
+     * 鼓没认到没关系，只要福袋认到就点。
+     */
+    private suspend fun winThenSettle(timeoutMs: Long = Tuning.winTimeoutMs(mode)): Boolean {
+        // 打完是两屏：先“点击屏幕继续”（胜利），再是带福袋的结算，各点一下。
+        // 节奏要点：正常路径只做“抓帧 + 认图”；OCR 又慢又贵，做多了整轮会一顿一顿的，
+        // 所以只在“盯着一直没动静”时才做一次，两次之间至少隔 OCR_GAP_MS。
+        val deadline = System.currentTimeMillis() + timeoutMs
+        val enteredAt = System.currentTimeMillis()
+        var winDone = false
+        var textTaps = 0
+        var lastTextTap = 0L
+        var lastOcr = enteredAt
+        status = "等胜利/结算"
+        notifyUpdate()
+        while (running && System.currentTimeMillis() < deadline) {
+            val (win, bag) = findIcons()
+            if (win != null && !winDone) {
+                // 保险丝：如果这帧其实还在准备页，那“鼓”八成是装饰/头像认岔了。
+                // 宁可多等一帧，也不能在准备页点一下、白记一场。
+                if (looksLikePrepPage()) {
+                    Logs.add("这帧像准备页，胜利图案先不信")
+                    delay(400)
+                    continue
+                }
+                Logs.add("认到胜利界面")
+                status = "胜利→继续"
+                notifyUpdate()
+                Human.delay(Tuning.winClickMs)
+                // 胜利界面：直接点鼓身上（鼓就是那屏的“继续”热区，也绝不会碰到队友头像）
+                tap(win)
+                winDone = true
+                // 胜利屏切到结算屏一般一下就过，等太久反而拖慢整轮
+                delay(500)
+                continue
+            }
+            if (bag != null) {
+                // 同理：准备页右下角那个“挑战”菱形，误认成福袋就会白记一场
+                if (looksLikePrepPage()) {
+                    Logs.add("这帧像准备页，结算图案先不信")
+                    delay(400)
+                    continue
+                }
+                Logs.add("认到结算界面")
+                status = "结算→继续"
+                notifyUpdate()
+                Human.delay(Tuning.settleClickMs(mode))
+                settleAndConfirm()
+                // 队长还会弹“是否邀请队友继续进行战斗？”，点确定继续
+                confirmTeamContinue()
+                return true
+            }
+
+            val now = System.currentTimeMillis()
+            if (now - lastOcr >= OCR_GAP_MS && now - enteredAt >= 3_000) {
+                lastOcr = now
+                val hits = rawHits()
+                // 被误触开的资料面板：点旁边关掉，接着等
+                if (hits.any { isProfileText(it.text) }) {
+                    closeProfileIfAny(hits)
+                    continue
+                }
+                // 有的活动打完直接回活动页，没有结算屏：看到准备页就当这场结束
+                if (winDone && isPrepPage(hits)) {
+                    Logs.add("打完直接回到准备页，这场算完成")
+                    return true
+                }
+                // 兜底：那行“点击屏幕继续”就是打完的那屏。
+                // 真机战斗里也偶尔会把别的字认成这样，所以要求：不在战斗界面 + 连续两次确认。
+                if (!winDone && now - lastTextTap > 4_000) {
+                    val prompt = promptHit(hits)
+                    promptStreak = if (prompt != null) promptStreak + 1 else 0
+                    if (prompt != null && promptStreak >= 2) {
+                        textTaps++
+                        promptStreak = 0
+                        Logs.add("看到“${prompt.text}”，点它（第 $textTaps 次）")
+                        status = if (textTaps <= 1) "胜利→继续" else "结算→继续"
+                        notifyUpdate()
+                        Human.delay(if (textTaps <= 1) Tuning.winClickMs else Tuning.settleClickMs(mode))
+                        lastTextTap = now
+                        if (textTaps <= 1) {
+                            // 第一屏（胜利）：点一次就够，接着等结算
+                            tapSettleZone()
+                            winDone = true
+                            continue
+                        }
+                        // 第二屏（结算）：点完要确认真的推进了
+                        settleAndConfirm()
+                        confirmTeamContinue()
+                        return true
+                    }
+                }
+            }
+            delay(Tuning.pollMs.random().toLong())
+        }
+        return false
+    }
+
+    /**
+     * 点结算并确认真的推进了：
+     *   第 1 下点红框外面那一带；福袋还在就 OCR 看看是不是弹了提示，点提示；
+     *   再不行就点安全区。三下都没推进也不再死等，按这场算完成，避免整轮停摆。
+     *
+     * 节奏要点：判断“推没推进”优先用认图（快），OCR 只在福袋还在的时候才做，
+     * 否则每场白白多两次全屏 OCR，看起来就是一顿一顿的。
+     */
+    private suspend fun settleAndConfirm() {
+        for (attempt in 0 until 3) {
+            if (attempt == 0) {
+                tapSettleZone()
+            } else if (attempt == 1) {
+                val p = runCatching { promptHit(rawHits()) }.getOrNull()
+                if (p != null) Human.tapIn(p.rect, Capture.overlayRect)
+                else Human.tapIn(Regions.advanceZone(), Capture.overlayRect)
+            } else {
+                Human.tapIn(Regions.advanceZone(), Capture.overlayRect)
+            }
+
+            // 福袋消失 = 结算页走了，这就是成功，不用再 OCR
+            if (waitBagGone(1_400)) return
+
+            // 福袋还在：这时才值得花一次 OCR，看是不是弹了提示挡住
+            val hits = runCatching { rawHits() }.getOrDefault(emptyList())
+            if (hits.any { isProfileText(it.text) }) {
+                closeProfileIfAny(hits)
+                return
+            }
+            val prompt = promptHit(hits)
+            if (prompt == null) {
+                // 福袋没认到、也没提示：多半是认图的间隔，直接算推进
+                return
+            }
+            Logs.add("结算还没推进，换个位置再点（第 ${attempt + 1} 次）")
+        }
+        Logs.add("结算点了 3 次都没推进，先按这场算完成")
+    }
+
+    /** 盯着福袋看它什么时候消失（只认图，不 OCR） */
+    private suspend fun waitBagGone(timeoutMs: Long): Boolean {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            val (_, bag) = findIcons()
+            if (bag == null) return true
+            delay(260)
+        }
+        return false
+    }
+
+    /** 连续几次看到“点击屏幕继续”，用来过滤战斗里的误识别 */
+    private var promptStreak = 0
+
+    /**
+     * 找屏幕上那句“点击屏幕继续”。
+     * 必须同时满足：整句几乎完整、不在战斗界面、在屏幕下半部分、字号像一句提示，
+     * 否则战斗里随便一段文字都可能被认成它，点下去就出事了。
+     */
+    private fun promptHit(hits: List<Hit>): Hit? {
+        if (hits.isEmpty()) return null
+        if (isBattleFrame(hits)) return null
+        val w = Regions.screenW
+        val h = Regions.screenH
+        return hits.filter { closeToContinue(it.text) }
+            .filter { it.rect.width() >= w * 0.07f && it.rect.height() >= h * 0.012f }
+            .filter { it.rect.centerY() >= h * 0.45f }
+            .maxByOrNull { it.rect.width().toLong() * it.rect.height() }
+    }
+
+    /** 战斗界面的特征词：有这些就说明还在打，绝不点 */
+    private fun isBattleFrame(hits: List<Hit>): Boolean = hits.any {
+        val t = it.text.replace(" ", "")
+        t == "自动" || t.contains("倍速") || t.contains("妖术") || t.contains("自动战斗") ||
+            t.contains("鬼火")
+    }
+
+    /** 整句几乎就是“点击屏幕继续”，容错 1 个字 */
+    private fun closeToContinue(label: String): Boolean {
+        val t = label.replace(" ", "")
+        if (t.length < 5 || t.length > 9) return false
+        val targets = listOf("点击屏幕继续", "点击屏幕任意位置继续", "点击任意位置继续", "点击继续")
+        return targets.any { if (t == it) true else distance(t, it) <= 1 }
+    }
+
+    private fun distance(a: String, b: String): Int {
+        if (a == b) return 0
+        val dp = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = dp[0]
+            dp[0] = i
+            for (j in 1..b.length) {
+                val tmp = dp[j]
+                dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + if (a[i - 1] == b[j - 1]) 0 else 1)
+                prev = tmp
+            }
+        }
+        return dp[b.length]
+    }
+
+    /**
+     * 兜底：点了结算区却还停在原页面（比如刚好点开道具详情弹窗），
+     * 就再点一下它自己那句“点击屏幕继续”，把它推走。
+     */
+    private suspend fun tapContinuePromptIfAny() {
+        delay(900)
+        val p = promptHit(rawHits()) ?: return
+        Logs.add("结算没推进，补点一下“${p.text}”")
+        Human.tapIn(p.rect, Capture.overlayRect)
+        delay(600)
+    }
+
+    /** 弹窗“是否邀请队友继续进行战斗？”→ 点“确定” */
+    private suspend fun confirmTeamContinue(timeoutMs: Long = 10_000) {
+        val end = System.currentTimeMillis() + timeoutMs
+        var tapped = false
+        while (running && System.currentTimeMillis() < end) {
+            val hits = rawHits()
+            if (hits.isEmpty()) {
+                delay(600)
+                continue
+            }
+            if (hits.none { Keywords.isContinueDialog(it.text) }) return
+            if (!tapped) {
+                val ok = hits.firstOrNull { Keywords.isConfirmButton(it.text) }
+                if (ok != null) {
+                    Logs.add("点掉“继续战斗”确认框")
+                    Human.delay(Tuning.winClickMs)
+                    tap(ok.rect)
+                    tapped = true
+                }
+            }
+            delay(700)
+        }
+    }
+
+    // ---------------- 御魂（队长 / 队员） ----------------
+
+    private suspend fun loopOrochi(captain: Boolean) {
+        while (running && done < total) {
+            if (captain) {
+                if (!startBattle()) {
+                    if (running) finish("开战没点进去，已停止")
+                    return
+                }
+            }
+
+            // 胜利鼓 → 点一下；结算福袋 → 再点一下（鼓一闪而过也没关系）
+            if (!winThenSettle()) {
+                if (running) finish("等不到结算界面，已停止")
+                return
+            }
+
+            done++
+            notifyUpdate()
+            Logs.add("第 $done/$total 次完成")
+            Human.delay(Tuning.AFTER_SETTLE_GRACE_MS)
+            maybeMidPause()
+
+            if (done >= total) return
+
+            // 需求 7：队长每次都有 0~1 分钟随机休息
+            if (captain) rest(Tuning.captainRestMs.random(), "队长随机放松一下")
+        }
+    }
+
+    // ---------------- 认图 ----------------
+
+    private enum class Kind { WIN, SETTLE, CHALLENGE }
+
+    /** 准备（或复用）模板 */
+    private suspend fun ensureTemplates(bmp: Bitmap): Array<Gray?> = withContext(Dispatchers.Default) {
+        if (tplH != bmp.height) {
+            tplWin = IconMatch.prepare(ctx, "icon_win.png", bmp.height)
+            tplSettle = IconMatch.prepare(ctx, "icon_settle.png", bmp.height)
+            tplChallenge = IconMatch.prepare(ctx, "icon_challenge.png", bmp.height)
+            tplEventChallenge = IconMatch.prepare(ctx, "icon_event_challenge.png", bmp.height)
+            tplH = bmp.height
+            Logs.add("图标模板就绪 ${bmp.width}x${bmp.height}")
+        }
+        arrayOf(tplWin, tplSettle, tplChallenge, tplEventChallenge)
+    }
+
+    /** 抓一帧，找胜利鼓 / 结算福袋（返回真实屏幕坐标） */
+    private suspend fun findIcons(): Pair<Rect?, Rect?> = withContext(Dispatchers.Default) {
+        val bmp = Capture.grabber.grab() ?: return@withContext (null to null)
+        val tpls = ensureTemplates(bmp)
+        val gray = IconMatch.toGray(bmp)
+        val small = IconMatch.downscale(gray, 4)
+        val inv = 1f / (if (Capture.grabber.scale <= 0f) 1f else Capture.grabber.scale)
+        fun rectOf(h: com.yysauto.vision.IconHit?): Rect? = h?.let {
+            Rect(
+                (it.rect.left * inv).toInt(),
+                (it.rect.top * inv).toInt(),
+                (it.rect.right * inv).toInt(),
+                (it.rect.bottom * inv).toInt()
+            )
+        }
+        val w = tpls[0]?.let { IconMatch.find(small, it, Tuning.ROI_WIN, Tuning.ICON_THRESHOLD) }
+        val b = tpls[1]?.let { IconMatch.find(small, it, Tuning.ROI_SETTLE, Tuning.ICON_THRESHOLD) }
+        rectOf(w) to rectOf(b)
+    }
+
+    /** 抓一帧，找活动页右下角那个“挑战”按钮（奶油色菱形） */
+    private suspend fun findEventChallenge(): Rect? = withContext(Dispatchers.Default) {
+        val bmp = Capture.grabber.grab() ?: return@withContext null
+        val tpls = ensureTemplates(bmp)
+        val tpl = tpls.getOrNull(3) ?: return@withContext null
+        val small = IconMatch.downscale(IconMatch.toGray(bmp), 4)
+        val hit = IconMatch.find(small, tpl, Tuning.ROI_EVENT_CHALLENGE, Tuning.ICON_THRESHOLD) ?: return@withContext null
+        val inv = 1f / (if (Capture.grabber.scale <= 0f) 1f else Capture.grabber.scale)
+        Rect(
+            (hit.rect.left * inv).toInt(),
+            (hit.rect.top * inv).toInt(),
+            (hit.rect.right * inv).toInt(),
+            (hit.rect.bottom * inv).toInt()
+        )
+    }
+
+    /**
+     * 等某个图标出现。timeout 到就返回 null；
+     * optional=true 表示“等不到也没关系”，只用于日志/流程兜底。
+     */
+    private suspend fun awaitIcon(kind: Kind, timeoutMs: Long, optional: Boolean = false): Rect? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var polls = 0
+        while (running && System.currentTimeMillis() < deadline) {
+            val (win, bag) = findIcons()
+            val hit = if (kind == Kind.WIN) win else bag
+            if (hit != null) {
+                Logs.add(if (kind == Kind.WIN) "认到胜利界面" else "认到结算界面")
+                return hit
+            }
+            polls++
+            if (!optional && polls % 8 == 0) {
+                status = if (kind == Kind.WIN) "等胜利" else "等结算"
+                notifyUpdate()
+            }
+            delay(Tuning.pollMs.random().toLong())
+        }
+        return null
+    }
+
+    // ---------------- 文字识别（开战按钮 / 体力不足） ----------------
+
+    private class Scored(val hit: Hit, val target: Target)
+
+    private suspend fun scan(): List<Scored> = withContext(Dispatchers.Default) {
+        val bmp = Capture.grabber.grab() ?: return@withContext emptyList()
+        val hits = Ocr.scan(bmp, Capture.grabber.scale)
+        val out = ArrayList<Scored>(hits.size)
+        for (h in hits) {
+            val t = Keywords.classify(h.text, mode) ?: continue
+            out += Scored(h, t)
+        }
+        out
+    }
+
+    /** 原始文字块，不套词表（给弹窗这类特殊判断用） */
+    private suspend fun rawHits(): List<Hit> = withContext(Dispatchers.Default) {
+        val bmp = Capture.grabber.grab() ?: return@withContext emptyList()
+        Ocr.scan(bmp, Capture.grabber.scale)
+    }
+
+    private fun pick(list: List<Scored>, target: Target): Rect? {
+        val region = Regions.forClick()
+        return list.filter { it.target == target }
+            .map { it.hit }
+            .filter {
+                runCatching {
+                    region.intersects(it.rect.left, it.rect.top, it.rect.right, it.rect.bottom)
+                }.getOrDefault(true)
+            }
+            // “开战/挑战”在右下角的菱形按钮上，左下角那个是“自动挑战”开关，绝不能点
+            .filter {
+                !(target == Target.CHALLENGE &&
+                    Regions.isLeftBottom(it.rect.centerX(), it.rect.centerY()))
+            }
+            .map { it.rect }
+            .sortedWith(
+                if (target == Target.CHALLENGE) {
+                    compareByDescending<Rect> { it.centerX() }.thenByDescending { it.centerY() }
+                } else {
+                    compareByDescending { it.width().toLong() * it.height() + it.centerY() }
+                }
+            )
+            .firstOrNull()
+    }
+
+    /**
+     * 点“挑战/开战”把战斗开起来。点完看看按钮还在不在，还在就再点一次。
+     * 只点认出来的按钮，绝不盲点。
+     */
+    /**
+     * 开战：
+     *  · 爬塔（活动）—— 认右下角那个奶油色菱形的“挑战”图标，认到就点（不看颜色，活动页没有灰态）
+     *  · 御魂 —— 按钮固定在右下角，先用文字确认准备页、再看是不是金色（灰的点不了）
+     */
+    private suspend fun startBattle(): Boolean =
+        if (mode == Mode.EVENT) startBattleByIcon() else startBattleAtCorner()
+
+    /** 爬塔：认挑战图标 → 点 → 等它消失（进战斗了） */
+    private suspend fun startBattleByIcon(): Boolean {
+        for (attempt in 1..4) {
+            if (!running) return false
+            status = "找开战"
+            notifyUpdate()
+            val rect = awaitEventChallenge(Tuning.CHALLENGE_TIMEOUT_MS)
+            if (rect == null) {
+                // 认不到：可能已经在战斗里了，也可能界面不对
+                Logs.add("没认到活动的挑战按钮")
+                return attempt > 1
+            }
+            status = "开战"
+            notifyUpdate()
+            Human.delay(Tuning.preChallenge(mode))
+            tap(rect)
+            // 等按钮消失
+            val t0 = System.currentTimeMillis()
+            while (running && System.currentTimeMillis() - t0 < 12_000) {
+                delay(1_300)
+                if (findEventChallenge() == null) return true
+            }
+            Logs.add("挑战没点进去，再点一次（第 $attempt 次）")
+        }
+        Logs.add("挑战点了 4 次还没进战斗，先等一会儿")
+        return true
+    }
+
+    private suspend fun awaitEventChallenge(timeoutMs: Long): Rect? {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (running && System.currentTimeMillis() < end) {
+            findEventChallenge()?.let {
+                Logs.add("认到挑战按钮 ${it.centerX()},${it.centerY()}")
+                return it
+            }
+            delay(Tuning.pollMs.random().toLong())
+        }
+        return null
+    }
+
+    /**
+     * 御魂开战（队长）。
+     *
+     * 踩过的坑（都是实机跑出来的）：
+     *   1) 按钮坐标按 0.945/0.905 算，实测按钮在 0.90/0.885，落点整个偏到右下空白；
+     *   2) 用“挑战图标消失”当开战成功的判据 —— 图标本来就认不到时，这个条件瞬间成立，
+     *      于是**没进战斗也照样往下走**，接着在准备页把式神头像认成胜利鼓，白记一场；
+     *   3) 点击没派发出去也往下走，连着空点三次。
+     *
+     * 现在：点之前必须“见过挑战按钮”（图标或“挑战”字样），点完必须看到**准备页真的没了**
+     * 才算开战成功；既没见过按钮、也没验证到进战斗的，直接报失败，绝不虚报一场。
+     */
+    private suspend fun startBattleAtCorner(): Boolean {
+        val giveUpAt = System.currentTimeMillis() + 150_000
+        var attempt = 0
+        var nudge = 0
+        var sawButton = false
+        while (running && System.currentTimeMillis() < giveUpAt) {
+            attempt++
+            status = "找开战"
+            notifyUpdate()
+
+            // ---- 1. 找按钮：图标优先（快），认不到再 OCR 找“挑战”两个字 ----
+            val icon = findChallengeIcon()
+            var target: Rect? = icon
+            var prepSeen = icon != null
+            if (icon != null) {
+                sawButton = true
+                Logs.add("认到挑战图标 ${icon.centerX()},${icon.centerY()}")
+            } else {
+                val hits = rawHits()
+                if (hits.isEmpty()) {
+                    delay(Tuning.pollMs.random().toLong())
+                    continue
+                }
+                // 被误触开的资料面板：点旁边关掉
+                if (hits.any { isProfileText(it.text) }) {
+                    closeProfileIfAny(hits)
+                    continue
+                }
+                val btn = findChallengeText(hits)
+                if (btn != null) {
+                    sawButton = true
+                    prepSeen = true
+                    target = btn
+                    Logs.add("认到“挑战”字样 ${btn.centerX()},${btn.centerY()}")
+                } else if (!isPrepPage(hits)) {
+                    // 没有按钮、也没有准备页的字：可能已经开打了
+                    Logs.add("不在准备页，按已开战处理")
+                    return true
+                }
+            }
+
+            if (!prepSeen) {
+                delay(Tuning.pollMs.random().toLong())
+                continue
+            }
+            sawButton = true
+
+            // ---- 2. 灰的按钮先别点 ----
+            if (!awaitChallengeReady(Tuning.CHALLENGE_READY_TIMEOUT_MS)) {
+                Logs.add("挑战一直是灰的，等下一轮再看")
+                delay(1_200)
+                continue
+            }
+
+            status = "开战"
+            notifyUpdate()
+            Human.delay(Tuning.preChallenge(mode))
+
+            val area = Rect(target ?: Regions.challengeTapBox())
+            if (nudge > 0) area.offset(0, -nudge * 8)
+            val ok = Human.tapIn(area, Capture.overlayRect)
+            if (!ok) {
+                Logs.add("开战没点出去，重点一次（第 $attempt 次）")
+                delay(500)
+                continue
+            }
+
+            // ---- 3. 必须看到准备页真的消失，才算开战成功 ----
+            if (awaitPrepGone(10_000)) {
+                Logs.add("开战成功（准备页已离开）")
+                return true
+            }
+
+            nudge = (nudge + 1) % 5
+            Logs.add("点了没反应，挪一点再点（第 $attempt 次）")
+            delay(Human.delayMs(400..1_000))
+        }
+        // 一次都没见过按钮：界面不对，别假装打了一场
+        if (!sawButton) {
+            Logs.add("一直没认到挑战按钮，检查是不是在组队房间")
+            return false
+        }
+        Logs.add("点了很多次都没进战斗，先停一下")
+        return false
+    }
+
+    /**
+     * 等准备页真的离开（进战斗加载）。
+     * 以“挑战按钮 / 准备页文字都不在了”为准，连续两次确认，避免掉帧误判。
+     */
+    private suspend fun awaitPrepGone(timeoutMs: Long): Boolean {
+        val end = System.currentTimeMillis() + timeoutMs
+        var gone = 0
+        while (running && System.currentTimeMillis() < end) {
+            delay(300)
+            val stillPrep = findChallengeIcon() != null || isPrepPage(rawHits())
+            if (!stillPrep) {
+                if (++gone >= 2) return true
+            } else {
+                gone = 0
+            }
+        }
+        return false
+    }
+
+    /**
+     * 这一帧是不是还在准备页/房间。
+     * 便宜、不 OCR：右下角挑战按钮还在，或者右下角那块按钮取色框明显是亮色按钮。
+     * 用来给“认到胜利鼓/福袋”做保险丝，防止在准备页白记一场。
+     */
+    private suspend fun looksLikePrepPage(): Boolean {
+        if (findChallengeIcon() != null) return true
+        // 图标模板在手机上可能认不到，再看一眼“准备页才有的那行字”
+        val hits = runCatching { rawHits() }.getOrDefault(emptyList())
+        if (hits.isEmpty()) return false
+        return isPrepPage(hits)
+    }
+
+    /** 认右下角那个挑战菱形按钮 */    private suspend fun findChallengeIcon(): Rect? = withContext(Dispatchers.Default) {
+        val bmp = Capture.grabber.grab() ?: return@withContext null
+        val tpls = ensureTemplates(bmp)
+        val tpl = tpls.getOrNull(2) ?: return@withContext null
+        val small = IconMatch.downscale(IconMatch.toGray(bmp), 4)
+        val hit = IconMatch.find(small, tpl, Tuning.ROI_CHALLENGE, Tuning.ICON_THRESHOLD_STRICT)
+            ?: return@withContext null
+        val inv = 1f / (if (Capture.grabber.scale <= 0f) 1f else Capture.grabber.scale)
+        Rect(
+            (hit.rect.left * inv).toInt(),
+            (hit.rect.top * inv).toInt(),
+            (hit.rect.right * inv).toInt(),
+            (hit.rect.bottom * inv).toInt()
+        )
+    }
+
+    /** 等右下角挑战按钮从灰色变成亮的 */
+    private suspend fun awaitChallengeReady(timeoutMs: Long): Boolean {
+        val end = System.currentTimeMillis() + timeoutMs
+        var warned = false
+        while (running && System.currentTimeMillis() < end) {
+            if (challengeEnabled()) return true
+            if (!warned) {
+                status = "挑战是灰的，等它亮"
+                notifyUpdate()
+                Logs.add("挑战按钮是灰的，先不点")
+                warned = true
+            }
+            delay(700)
+        }
+        return false
+    }
+
+    /**
+     * 挑战按钮是不是亮的。
+     * 亮的时候按钮是金色/深红+金字的（画面饱和度高），不能点的时候整块是灰的（RGB 接近）。
+     * 实测：亮 ≈ 饱和度均值 33~59，灰 ≈ 18。
+     */
+    private suspend fun challengeEnabled(): Boolean = withContext(Dispatchers.Default) {
+        val bmp = Capture.grabber.grab() ?: return@withContext false
+        val box = Regions.challengeBox()
+        val scale = if (Capture.grabber.scale <= 0f) 1f else Capture.grabber.scale
+        val l = (box.left * scale).toInt().coerceAtLeast(0)
+        val t = (box.top * scale).toInt().coerceAtLeast(0)
+        val r = (box.right * scale).toInt().coerceAtMost(bmp.width)
+        val b = (box.bottom * scale).toInt().coerceAtMost(bmp.height)
+        val w = r - l
+        val h = b - t
+        if (w < 8 || h < 8) return@withContext false
+        val px = IntArray(w * h)
+        runCatching { bmp.getPixels(px, 0, w, l, t, w, h) }
+        var gold = 0
+        var satSum = 0
+        for (c in px) {
+            val rr = (c shr 16) and 0xFF
+            val gg = (c shr 8) and 0xFF
+            val bb = c and 0xFF
+            val mx = maxOf(rr, gg, bb)
+            val mn = minOf(rr, gg, bb)
+            satSum += mx - mn
+            if (rr > 120 && gg > 70 && bb < 115 && (rr - bb) > 45) gold++
+        }
+        val n = px.size.toFloat()
+        val goldRatio = gold / n
+        val meanSat = satSum / n
+        goldRatio >= 0.08f || meanSat >= 26f
+    }
+
+    /** 准备页特征：御魂看房间那几个固定字眼，爬塔看“奖励预览/剩余次数” */
+    private fun isPrepPage(hits: List<Hit>): Boolean {
+        // 战斗界面里的“目标/自动”绝不能被当成准备页，不然会一直对着战斗画面点
+        if (isBattleFrame(hits)) return false
+        val texts = hits.map { it.text.replace(" ", "") }
+        if (mode == Mode.EVENT) {
+            return texts.any {
+                it.contains("奖励预览") || it.contains("必定双倍") ||
+                    it.contains("剩余次数") || it.contains("挑战") || it.contains("倍率")
+            }
+        }
+        // 御魂房间：这几个词只在准备/组队页出现，出现一个就够
+        val strong = texts.count {
+            it.contains("自动离开") || it.contains("自动开始") ||
+                it.contains("自动挑战") || it.contains("邀请")
+        }
+        // “目标/组队/准备”这种战斗里也可能有的字，至少要凑两个才算
+        val weak = texts.count {
+            it.contains("目标") || it.contains("组队") || it.contains("准备")
+        }
+        return strong >= 1 || weak >= 2
+    }
+
+    /**
+     * 每场结束后 5% 概率“人走开一下”，多停 2~6 秒。
+     * 对应 OASX 的 random_sleep_probability / random_delay(2.0, 6.0)。
+     */
+    private suspend fun maybeMidPause() {
+        if (Random.nextDouble() >= Tuning.MID_PAUSE_CHANCE) return
+        val ms = Human.delayMs(Tuning.MID_PAUSE_MS)
+        Logs.add("随机停 ${ms / 1000} 秒")
+        delay(ms)
+    }
+
+    /** 等待期间偶尔在有效区乱点一下（只在准备页，避免把战斗界面点乱） */
+    private suspend fun maybeIdleTap(since: Long) {
+        if (System.currentTimeMillis() - since < 5_000) return
+        if (Random.nextDouble() > Tuning.IDLE_TAP_CHANCE) return
+        Human.idleTap(Regions.forClick(), Capture.overlayRect)
+        delay(Random.nextLong(120, 420))
+    }
+
+    private suspend fun tap(rect: Rect) {
+        var ok = false
+        for (attempt in 1..3) {
+            ok = Human.tapIn(rect, Capture.overlayRect)
+            if (ok) break
+            delay(180L * attempt)
+        }
+        if (!ok) Logs.add("点击没派发出去，稍后自己再补一次")
+        if (Random.nextDouble() < Tuning.EXTRA_TAP_CHANCE) {
+            delay(120)
+            Human.tapIn(rect, Capture.overlayRect)
+        }
+    }
+
+    /** 底部中间那一条兜底落点 */
+    private suspend fun tapZone() {
+        val bar = Regions.continueBar()
+        var ok = Human.tapIn(bar, Capture.overlayRect)
+        if (!ok) ok = Human.idleTap(bar, Capture.overlayRect)
+        if (!ok) Logs.add("继续没点出去，稍后重试")
+    }
+
+    /**
+     * 万一还是点到了头像/详情这类面板，**点面板外面的空白**把它关掉。
+     * 绝对不能用系统返回键：返回会退出房间/副本，一退就只能重开。
+     * 特征词：发送消息 / 个人空间 / 友人帐 / 式神图鉴收集。
+     */
+    private suspend fun closeProfileIfAny(hits: List<Hit>? = null): Boolean {
+        val items = hits ?: rawHits()
+        if (items.isEmpty()) return false
+        val panelHits = items.filter { isProfileText(it.text) }
+        if (panelHits.isEmpty()) return false
+
+        Logs.add("点到资料面板了，点旁边关掉")
+        val panel = Rect(panelHits[0].rect)
+        for (h in panelHits) panel.union(h.rect)
+        // 面板本身比上面的文字大一圈，先放大再说
+        val pad = (Regions.screenW * 0.10f).toInt().coerceAtLeast(40)
+        panel.inset(-pad, -pad)
+
+        for ((x, y) in aroundPanel(panel)) {
+            Human.tapPoint(x, y)
+            delay(520)
+            if (rawHits().none { isProfileText(it.text) }) {
+                Logs.add("资料面板关掉了")
+                return true
+            }
+        }
+        Logs.add("资料面板还开着，等下一轮再关")
+        return false
+    }
+
+    private fun isProfileText(label: String): Boolean {
+        val t = label.replace(" ", "")
+        return t.contains("发送消息") || t.contains("个人空间") || t.contains("友人帐") ||
+            t.contains("图鉴收集") || t.contains("加好友") || t.contains("添加好友") ||
+            t.contains("私聊") || t.contains("举报") || t.contains("查看主页")
+    }
+
+    /**
+     * 面板四周几个安全落点，按“离面板远、不压 HUD”的顺序给。
+     * 点这些地方不会触发任何按钮，只会把浮层关掉。
+     */
+    private fun aroundPanel(panel: Rect): List<Pair<Int, Int>> {
+        val area = Regions.forClick()
+        val cy = panel.centerY().coerceIn(area.top + 12, area.bottom - 12)
+        val cx = panel.centerX().coerceIn(area.left + 12, area.right - 12)
+        val spots = listOf(
+            (area.left + 12) to cy,
+            (area.right - 12) to cy,
+            cx to (area.top + 12),
+            cx to (panel.top - 36),
+            cx to (panel.bottom + 36)
+        )
+        return spots.filter { (x, y) ->
+            area.contains(x, y) && !panel.contains(x, y) &&
+                Regions.hudRects().none { it.contains(x, y) }
+        }
+    }
+
+    /**
+     * 结算界面点福袋下面那一带（奖励红框外面）。
+     * 红框里是道具卡，点上去会弹道具详情，所以只在框外点。
+     */
+    private suspend fun tapSettleZone() {
+        val zone = Regions.settleZone()
+        var ok = Human.tapIn(zone, Capture.overlayRect)
+        if (!ok) ok = Human.idleTap(zone, Capture.overlayRect)
+        if (!ok) ok = Human.tapIn(Regions.advanceZone(), Capture.overlayRect)
+        if (!ok) Logs.add("结算没点出去，稍后重试")
+    }
+
+    /** 有明确按钮时点按钮 */
+    private suspend fun tapZoneOr(rect: Rect) {
+        if (Regions.hudRects().any { it.intersects(rect.left, rect.top, rect.right, rect.bottom) }) {
+            tapZone()
+        } else {
+            tap(rect)
+        }
+    }
+
+    // ---------------- 休息 ----------------
+
+    private suspend fun rest(ms: Long, why: String) {
+        if (ms <= 0) return
+        Logs.add("$why ${ms / 1000} 秒")
+        val end = System.currentTimeMillis() + ms
+        while (running && System.currentTimeMillis() < end) {
+            status = "休息 ${((end - System.currentTimeMillis()) / 1000).coerceAtLeast(0)}s"
+            notifyUpdate()
+            delay(1_000)
+        }
+        if (running) {
+            status = "继续"
+            notifyUpdate()
+            delay(Random.nextLong(500, 1_500))
+        }
+    }
+
+    fun destroy() {
+        job?.cancel()
+        scope.cancel()
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    }
+}

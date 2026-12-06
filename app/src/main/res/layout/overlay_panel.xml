@@ -1,0 +1,423 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_overlay"
+    android:clickable="true"
+    android:focusable="false"
+    android:orientation="vertical"
+    android:padding="8dp">
+
+    <LinearLayout
+        android:id="@+id/header"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="OASX-M"
+            android:textColor="?attr/cText"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnPace"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingStart="6dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="2dp"
+            android:text="节奏"
+            android:textColor="?attr/cDim"
+            android:textSize="10sp" />
+
+        <TextView
+            android:id="@+id/btnFold"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingStart="6dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="2dp"
+            android:paddingBottom="2dp"
+            android:text="收起"
+            android:textColor="?attr/cDim"
+            android:textSize="10sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/body"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <androidx.appcompat.widget.AppCompatTextView
+                android:id="@+id/tabEvent"
+                style="@style/ChipSmall"
+                android:text="爬塔" />
+
+            <androidx.appcompat.widget.AppCompatTextView
+                android:id="@+id/tabCaptain"
+                style="@style/ChipSmall"
+                android:text="队长" />
+
+            <androidx.appcompat.widget.AppCompatTextView
+                android:id="@+id/tabMember"
+                style="@style/ChipSmall"
+                android:text="队员" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <androidx.appcompat.widget.AppCompatTextView
+                android:id="@+id/btnMinus"
+                style="@style/ChipSmall"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:text="−" />
+
+            <EditText
+                android:id="@+id/edtCount"
+                android:layout_width="42dp"
+                android:layout_height="26dp"
+                android:background="@drawable/bg_chip"
+                android:gravity="center"
+                android:inputType="number"
+                android:maxLength="4"
+                android:padding="0dp"
+                android:text="30"
+                android:textColor="?attr/cText"
+                android:textSize="11sp" />
+
+            <androidx.appcompat.widget.AppCompatTextView
+                android:id="@+id/btnPlus"
+                style="@style/ChipSmall"
+                android:layout_marginStart="4dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:text="＋" />
+
+            <androidx.appcompat.widget.AppCompatTextView
+                android:id="@+id/btnStart"
+                style="@style/ChipPrimarySmall"
+                android:layout_marginStart="6dp"
+                android:text="开始" />
+
+            <androidx.appcompat.widget.AppCompatTextView
+                android:id="@+id/btnStop"
+                style="@style/ChipSmall"
+                android:layout_marginStart="4dp"
+                android:text="停止"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/txtStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:maxLines="1"
+            android:text="待机"
+            android:textColor="?attr/cOk"
+            android:textSize="10sp" />
+
+        <TextView
+            android:id="@+id/txtPace"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:maxLines="2"
+            android:textColor="?attr/cDim"
+            android:textSize="9sp" />
+
+        <ScrollView
+            android:id="@+id/logWrap"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginTop="4dp">
+
+            <TextView
+                android:id="@+id/txtLog"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:textColor="?attr/cDim"
+                android:textSize="8sp" />
+        </ScrollView>
+    </LinearLayout>
+
+    <!-- 节奏设置页：和主面板互斥显示，改完点“好了”回去 -->
+    <LinearLayout
+        android:id="@+id/paceBody"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <androidx.appcompat.widget.AppCompatTextView
+                android:id="@+id/preFast"
+                style="@style/ChipSmall"
+                android:text="连贯" />
+
+            <androidx.appcompat.widget.AppCompatTextView
+                android:id="@+id/preDefault"
+                style="@style/ChipSmall"
+                android:text="默认" />
+
+            <androidx.appcompat.widget.AppCompatTextView
+                android:id="@+id/preSlow"
+                style="@style/ChipSmall"
+                android:text="慢一点" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="5dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/lblPre"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="开战前等待"
+                android:textColor="?attr/cText"
+                android:textSize="10sp" />
+
+            <EditText
+                android:id="@+id/edtPreLo"
+                style="@style/NumBox" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="2dp"
+                android:paddingEnd="2dp"
+                android:text="~"
+                android:textColor="?attr/cDim"
+                android:textSize="10sp" />
+
+            <EditText
+                android:id="@+id/edtPreHi"
+                style="@style/NumBox" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="3dp"
+                android:text="秒"
+                android:textColor="?attr/cDim"
+                android:textSize="9sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="5dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/lblWin"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="胜利界面"
+                android:textColor="?attr/cText"
+                android:textSize="10sp" />
+
+            <EditText
+                android:id="@+id/edtWinLo"
+                style="@style/NumBox" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="2dp"
+                android:paddingEnd="2dp"
+                android:text="~"
+                android:textColor="?attr/cDim"
+                android:textSize="10sp" />
+
+            <EditText
+                android:id="@+id/edtWinHi"
+                style="@style/NumBox" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="3dp"
+                android:text="秒"
+                android:textColor="?attr/cDim"
+                android:textSize="9sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="5dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/lblSettle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="结算界面"
+                android:textColor="?attr/cText"
+                android:textSize="10sp" />
+
+            <EditText
+                android:id="@+id/edtSettleLo"
+                style="@style/NumBox" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="2dp"
+                android:paddingEnd="2dp"
+                android:text="~"
+                android:textColor="?attr/cDim"
+                android:textSize="10sp" />
+
+            <EditText
+                android:id="@+id/edtSettleHi"
+                style="@style/NumBox" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="3dp"
+                android:text="秒"
+                android:textColor="?attr/cDim"
+                android:textSize="9sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="5dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/lblRest"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="每次休息"
+                android:textColor="?attr/cText"
+                android:textSize="10sp" />
+
+            <EditText
+                android:id="@+id/edtRestLo"
+                style="@style/NumBox" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="2dp"
+                android:paddingEnd="2dp"
+                android:text="~"
+                android:textColor="?attr/cDim"
+                android:textSize="10sp" />
+
+            <EditText
+                android:id="@+id/edtRestHi"
+                style="@style/NumBox" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="3dp"
+                android:text="秒"
+                android:textColor="?attr/cDim"
+                android:textSize="9sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/rowEvery"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="5dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/lblEvery"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="每几场休息"
+                android:textColor="?attr/cText"
+                android:textSize="10sp" />
+
+            <EditText
+                android:id="@+id/edtEveryLo"
+                style="@style/NumBox" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="2dp"
+                android:paddingEnd="2dp"
+                android:text="~"
+                android:textColor="?attr/cDim"
+                android:textSize="10sp" />
+
+            <EditText
+                android:id="@+id/edtEveryHi"
+                style="@style/NumBox" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="3dp"
+                android:text="场"
+                android:textColor="?attr/cDim"
+                android:textSize="9sp" />
+        </LinearLayout>
+
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <androidx.appcompat.widget.AppCompatTextView
+                android:id="@+id/btnPaceDone"
+                style="@style/ChipPrimarySmall"
+                android:text="好了" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>
+

@@ -1,0 +1,107 @@
+package com.yysauto.core
+
+import android.graphics.RectF
+import com.yysauto.util.Mode
+
+/**
+ * 全部可调参数集中在这里。按需求“去掉繁杂设置”，界面上只需要模式 + 次数。
+ */
+object Tuning {
+
+    /**
+     * 当前生效的节奏设置。启动时由 Engine 从 Prefs 读进来，
+     * 面板改了也会立刻写这里，跑着的时候改也能对上（下一次取值就生效）。
+     */
+    @Volatile
+    var rhythm: Rhythm = Rhythm.DEFAULT
+
+    /** 挑战前随机等待（毫秒） */
+    fun preChallenge(mode: String): IntRange = rhythm.preMs()
+
+    /** 胜利界面（鼓）出现后，点“继续”之前的随机等待 */
+    val winClickMs: IntRange
+        get() = rhythm.winMs()
+
+    /** 结算界面（福袋）出现后，点“继续”之前的随机等待 */
+    fun settleClickMs(mode: String): IntRange = rhythm.settleMs(mode)
+
+    /** 每刷多少场休息一次（默认 20~30 场，可调） */
+    val restEveryRounds: IntRange
+        get() = rhythm.restEvery()
+
+    /** 一次休息多久（默认 1~4 分钟，可调） */
+    val restDurationMs: LongRange
+        get() = rhythm.restMs()
+
+    /** 队长每次战斗后的随机休息（默认 0~20 秒，可调） */
+    val captainRestMs: LongRange
+        get() = rhythm.captainRestMs()
+
+    /** 识图轮询间隔（毫秒），随机化避免固定帧率特征 */
+    val pollMs = 320..880
+
+    /** 等胜利界面（鼓）的上限：队员要等队友打完，给足时间 */
+    fun winTimeoutMs(mode: String): Long = when (mode) {
+        Mode.OROCHI_MEMBER -> 360_000L
+        Mode.OROCHI_CAPTAIN -> 240_000L
+        else -> 150_000L
+    }
+
+    /** 胜利界面点掉之后，等结算界面（福袋）的上限 */
+    const val BAG_TIMEOUT_MS = 45_000L
+
+    /** 爬塔：战斗结束到结算按钮出现的等待上限 */
+    const val SETTLE_TIMEOUT_MS = 150_000L
+
+    /** 开战按钮出现等待上限 */
+    const val CHALLENGE_TIMEOUT_MS = 40_000L
+
+    /** 等“挑战”按钮由灰变亮的上限（没队友/没准备好时会一直是灰的） */
+    const val CHALLENGE_READY_TIMEOUT_MS = 180_000L
+
+    /**
+     * 图标相似度阈值：同界面实测 ~1.0，其它界面最高 0.57，
+     * 所以 0.72 太松了 —— 准备页的式神头像、装饰花纹都能混进来。
+     * 收到 0.80：仍然给真图标留足余量，但把闲杂图案挡在外面。
+     */
+    const val ICON_THRESHOLD = 0.80f
+
+    /** 右下角挑战按钮要求更严，避免把式神头像认成按钮 */
+    const val ICON_THRESHOLD_STRICT = 0.84f
+
+    /** 胜利鼓图标大概出现的位置（相对坐标） */
+    val ROI_WIN = RectF(0.16f, 0.02f, 0.74f, 0.46f)
+
+    /** 结算福袋图标大概出现的位置 */
+    val ROI_SETTLE = RectF(0.22f, 0.40f, 0.76f, 0.99f)
+
+    /** 右下角“挑战”菱形按钮：只认贴边那一小块 */
+    val ROI_CHALLENGE = RectF(0.78f, 0.72f, 1.0f, 1.0f)
+
+    /** 活动页右下角的“挑战”按钮（奶油色菱形） */
+    val ROI_EVENT_CHALLENGE = RectF(0.80f, 0.72f, 1.0f, 1.0f)
+
+    /** 单次点击的按压时长（毫秒），真人一般在 40~120 */
+    val pressMs = 40..120
+
+    /** 额外“手抖”概率：偶尔多按一下 */
+    const val EXTRA_TAP_CHANCE = 0.06
+    const val EXTRA_PAUSE_CHANCE = 0.10
+    val MICRO_PAUSE_MS = 380..1900
+
+    /**
+     * 参考 OASX 的 `random_sleep_probability` / `random_delay(2.0, 6.0)`：
+     * 每场结束有 5% 概率“人走开了一下”，多停 2~6 秒再继续。
+     */
+    const val MID_PAUSE_CHANCE = 0.05
+    val MID_PAUSE_MS = 2_000..6_000
+
+    /** 等开战按钮时偶尔顺手点一下（只在准备页，不会点到战斗里） */
+    const val IDLE_TAP_CHANCE = 0.10
+
+    /** 连续多少次识别不到目标就认为卡住 */
+    const val STUCK_OCR_ROUNDS = 90
+
+    /** 结算后等界面刷新的兜底（随机，别每次都一样） */
+    val AFTER_SETTLE_GRACE_MS = 800..2_200
+}

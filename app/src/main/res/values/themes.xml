@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 黑夜（默认，配色参考 PS 界面） -->
+    <style name="Theme.OASXM" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="cBg">@color/n_bg</item>
+        <item name="cPanel">@color/n_panel</item>
+        <item name="cStroke">@color/n_stroke</item>
+        <item name="cText">@color/n_text</item>
+        <item name="cDim">@color/n_dim</item>
+        <item name="cAccent">@color/n_accent</item>
+        <item name="cOk">@color/n_ok</item>
+        <item name="cWarn">@color/n_warn</item>
+        <item name="cChip">@color/n_chip</item>
+        <item name="colorPrimary">@color/n_accent</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">@color/n_accent</item>
+        <item name="colorOnPrimaryContainer">#FFFFFF</item>
+        <item name="android:statusBarColor">@color/n_bg</item>
+        <item name="android:navigationBarColor">@color/n_bg</item>
+        <item name="android:windowBackground">@color/n_bg</item>
+    </style>
+
+    <!-- 白天 -->
+    <style name="Theme.OASXM.Light" parent="Theme.Material3.Light.NoActionBar">
+        <item name="cBg">@color/d_bg</item>
+        <item name="cPanel">@color/d_panel</item>
+        <item name="cStroke">@color/d_stroke</item>
+        <item name="cText">@color/d_text</item>
+        <item name="cDim">@color/d_dim</item>
+        <item name="cAccent">@color/d_accent</item>
+        <item name="cOk">@color/d_ok</item>
+        <item name="cWarn">@color/d_warn</item>
+        <item name="cChip">@color/d_chip</item>
+        <item name="colorPrimary">@color/d_accent</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">@color/d_accent</item>
+        <item name="colorOnPrimaryContainer">#FFFFFF</item>
+        <item name="android:statusBarColor">@color/d_bg</item>
+        <item name="android:navigationBarColor">@color/d_bg</item>
+        <item name="android:windowBackground">@color/d_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <!-- 旧名字保留，避免遗漏引用 -->
+    <style name="Theme.YysAuto" parent="Theme.OASXM" />
+
+    <style name="Theme.YysAuto.Fullscreen" parent="Theme.OASXM">
+        <item name="android:windowFullscreen">true</item>
+    </style>
+</resources>
+

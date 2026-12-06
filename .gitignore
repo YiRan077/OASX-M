@@ -1,0 +1,29 @@
+# Android / Gradle
+build/
+.gradle/
+.kotlin/
+local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+captures/
+.externalNativeBuild/
+.cxx/
+
+# 构建日志与临时文件
+build.log
+*.log
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# 系统垃圾
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 本机部署辅助脚本（含本机路径/设备序列号）
+deploy.ps1

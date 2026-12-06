@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 主题色槽：由主题（黑夜/白天）决定具体颜色 -->
+    <attr name="cBg" format="color" />
+    <attr name="cPanel" format="color" />
+    <attr name="cStroke" format="color" />
+    <attr name="cText" format="color" />
+    <attr name="cDim" format="color" />
+    <attr name="cAccent" format="color" />
+    <attr name="cOk" format="color" />
+    <attr name="cWarn" format="color" />
+    <attr name="cChip" format="color" />
+</resources>

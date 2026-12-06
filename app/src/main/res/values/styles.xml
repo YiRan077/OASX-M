@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Chip">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">32dp</item>
+        <item name="android:layout_marginEnd">6dp</item>
+        <item name="android:background">@drawable/bg_chip</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:textColor">?attr/cDim</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+
+    <style name="ChipPrimary" parent="Chip">
+        <item name="android:background">@drawable/bg_chip_primary</item>
+        <item name="android:textColor">@android:color/white</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="ChipActive" parent="Chip">
+        <item name="android:background">@drawable/bg_chip_active</item>
+        <item name="android:textColor">?attr/cText</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="ChipSmall">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">26dp</item>
+        <item name="android:layout_marginEnd">4dp</item>
+        <item name="android:background">@drawable/bg_chip</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">10dp</item>
+        <item name="android:textColor">?attr/cDim</item>
+        <item name="android:textSize">11sp</item>
+    </style>
+
+    <style name="ChipPrimarySmall" parent="ChipSmall">
+        <item name="android:background">@drawable/bg_chip_primary</item>
+        <item name="android:textColor">@android:color/white</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <!-- 节奏设置里的数字框：窄一点，能直接点进去改数字 -->
+    <style name="NumBox">
+        <item name="android:layout_width">46dp</item>
+        <item name="android:layout_height">26dp</item>
+        <item name="android:background">@drawable/bg_chip</item>
+        <item name="android:gravity">center</item>
+        <item name="android:inputType">number</item>
+        <item name="android:maxLength">7</item>
+        <item name="android:paddingStart">0dp</item>
+        <item name="android:paddingEnd">0dp</item>
+        <item name="android:paddingTop">0dp</item>
+        <item name="android:paddingBottom">0dp</item>
+        <item name="android:textColor">?attr/cText</item>
+        <item name="android:textSize">11sp</item>
+    </style>
+</resources>

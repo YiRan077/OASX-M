@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 黑夜（配色参考 Photoshop 界面：深灰底 + 浅灰字 + 蓝色高亮） -->
+    <color name="n_bg">#262626</color>
+    <color name="n_panel">#333333</color>
+    <color name="n_stroke">#4D4D4D</color>
+    <color name="n_text">#EDEDED</color>
+    <color name="n_dim">#9A9A9A</color>
+    <color name="n_accent">#6E6E6E</color>
+    <color name="n_ok">#5FD07A</color>
+    <color name="n_warn">#E0A33A</color>
+    <color name="n_chip">#3F3F3F</color>
+
+    <!-- 白天 -->
+    <color name="d_bg">#F2F2EF</color>
+    <color name="d_panel">#FFFFFF</color>
+    <color name="d_stroke">#D5D5CF</color>
+    <color name="d_text">#1F1F1F</color>
+    <color name="d_dim">#6B6B6B</color>
+    <color name="d_accent">#5A5A5A</color>
+    <color name="d_ok">#2E9E4F</color>
+    <color name="d_warn">#C8860D</color>
+    <color name="d_chip">#EDEDE8</color>
+
+    <color name="ic_launcher_background">#F4F3EE</color>
+</resources>
+
+
