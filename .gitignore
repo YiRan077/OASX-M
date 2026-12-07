@@ -28,6 +28,9 @@ desktop.ini
 # 本机部署辅助脚本（含本机路径/设备序列号）
 deploy.ps1
 
+# 发布签名配置（含密钥口令，绝不能进仓库）
+signing.properties
+
 # Python 缓存
 __pycache__/
 *.pyc
