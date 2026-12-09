@@ -199,6 +199,11 @@ class Engine(private val ctx: Context) {
         var textTaps = 0
         var lastTextTap = 0L
         var lastOcr = enteredAt
+        // 活动模式专用：是否“真的离开过活动页”。
+        // 打完会回到活动页，所以“又看到挑战按钮”本身就意味着这场结束了 ——
+        // 但必须要求先离开过，否则开战没点进去时会凭空记一场（假场次）。
+        var leftEventPage = mode != Mode.EVENT
+        var lastPageCheck = 0L
         status = "等胜利/结算"
         notifyUpdate()
         while (running && System.currentTimeMillis() < deadline) {
@@ -240,6 +245,29 @@ class Engine(private val ctx: Context) {
             }
 
             val now = System.currentTimeMillis()
+
+            // ---- 活动模式的“回到活动页就算打完”----
+            //
+            // 用户实测卡死现象：战斗打完、胜利屏点掉之后，画面直接回到契灵讨伐
+            // 那种活动页，而这里认不到福袋、也没有“点击屏幕继续”了，于是一直
+            // 空等到 120 秒超时，界面上就停在「胜利→继续」不动。
+            //
+            // 判据用“挑战按钮又出现了” —— 它是活动页独有的、且每期换皮也不变
+            // （用户确认过图标模板是同一套），比认活动名、认背景可靠得多。
+            // 前提是 leftEventPage：必须**先看到过非活动页**（=真的进过战斗），
+            // 否则开战没成功时会立刻满足条件，凭空多记一场。
+            if (mode == Mode.EVENT && now - lastPageCheck >= 900) {
+                lastPageCheck = now
+                if (findEventChallenge() != null) {
+                    if (leftEventPage) {
+                        Logs.add("已回到活动页，这场算完成")
+                        return true
+                    }
+                } else {
+                    leftEventPage = true
+                }
+            }
+
             if (now - lastOcr >= OCR_GAP_MS && now - enteredAt >= 3_000) {
                 lastOcr = now
                 val hits = rawHits()
@@ -247,6 +275,12 @@ class Engine(private val ctx: Context) {
                 if (hits.any { isProfileText(it.text) }) {
                     closeProfileIfAny(hits)
                     continue
+                }
+                // 回到活动页（文字版兜底）：模板万一对不上，靠页面上的固定词也能认出来。
+                // 放在这里是因为 hits 已经算好了，不额外花 OCR。
+                if (mode == Mode.EVENT && leftEventPage && isEventPageText(hits)) {
+                    Logs.add("已回到活动页（按文字认到），这场算完成")
+                    return true
                 }
                 // 有的活动打完直接回活动页，没有结算屏：看到准备页就当这场结束。
                 // 这里必须用严格版：宽松版只要出现“挑战”两个字就算准备页，
@@ -596,7 +630,7 @@ class Engine(private val ctx: Context) {
         val small = IconMatch.downscale(IconMatch.toGray(bmp), 4)
         // 搜索区按“短边”锚在右下角，换屏幕比例不会跑偏。
         val roi = Regions.eventChallengeSearchFrac()
-        val hit = IconMatch.findMulti(small, tpl, roi, Tuning.ICON_THRESHOLD) ?: return@withContext null
+        val hit = IconMatch.findMulti(small, tpl, roi, Tuning.ICON_THRESHOLD_EVENT) ?: return@withContext null
         val inv = 1f / (if (Capture.grabber.scale <= 0f) 1f else Capture.grabber.scale)
         Rect(
             (hit.rect.left * inv).toInt(),
@@ -1141,6 +1175,26 @@ class Engine(private val ctx: Context) {
         val hw = (shortPx * 0.02f / scale).toInt().coerceAtLeast(4)
         val hh = (shortPx * 0.02f / scale).toInt().coerceAtLeast(4)
         Rect(cx - hw, cy - hh, cx + hw, cy + hh)
+    }
+
+    /**
+     * 活动准备页的固定字眼（文字版判据）。
+     *
+     * 只挑**每期都不会变的框架词**：组队、次数奖励、讨伐次数、队伍预设、挑战。
+     * 活动名（契灵讨伐之类）每期都换，绝不能写进来，否则换一期就失效。
+     *
+     * 注意：调用点必须先确认是 EVENT 模式。「组队」「挑战」在御魂房间也有，
+     * 但那边走的是另一条判断路径，不会走到这里。
+     */
+    private fun isEventPageText(hits: List<Hit>): Boolean {
+        if (hits.isEmpty()) return false
+        if (isBattleFrame(hits)) return false
+        val texts = hits.map { it.text.replace(" ", "") }
+        return texts.any {
+            it.contains("组队") || it.contains("次数奖励") ||
+                it.contains("讨伐次数") || it.contains("队伍预设") ||
+                it.contains("挑战")
+        }
     }
 
     /** 准备页特征：御魂看房间那几个固定字眼，爬塔看“奖励预览/剩余次数” */
