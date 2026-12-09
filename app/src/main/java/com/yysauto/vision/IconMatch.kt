@@ -81,21 +81,47 @@ object IconMatch {
     }
 
     /**
+     * 默认的三档尺度。
+     * 三档覆盖 ±20%，对已经按 720 基准校准过的模板够用。
+     */
+    private val SCALES_DEFAULT = floatArrayOf(0.82f, 1.0f, 1.2f)
+
+    /**
+     * 放宽的尺度组，给「来源不确定」的模板用。
+     *
+     * 为什么要这个：模板是从玩家截图里裁的，而那些截图的缩放比例各不相同。
+     * 一旦模板的绝对像素尺寸和 App 的 720 基准对不上，三档 ±20% 就会全部落空，
+     * 表现就是「明明图标就在屏幕上，却永远认不到」。
+     * 放到 0.60~1.55（约 2.6 倍范围）之后，基准偏个四五成也还能兜住。
+     * 代价只是多算几次 NCC，而活动页的搜索区很小，完全扛得住。
+     */
+    private val SCALES_WIDE = floatArrayOf(0.60f, 0.75f, 0.90f, 1.05f, 1.25f, 1.55f)
+
+    /**
      * 多尺度准备：同一张模板按几个比例各做一份。
      *
      * 缩放基准必须用**短边**，不能用高度。游戏是横屏的，横屏时高度是短边，
      * 一旦转屏中途取到一帧竖屏画面（606x1280），按高度算就会把模板放大到
      * 1280/720≈1.78 倍，塞进 151 宽的 1/4 帧里放不下，ROI 夹取区间反转直接抛异常。
      * 用 min(宽,高) 之后，横竖屏算出来的缩放完全一致。
+     *
+     * @param wide 传 true 用 [SCALES_WIDE] 的宽范围，适合来源比例不确定的模板。
      */
-    fun prepareMulti(ctx: Context, asset: String, frameH: Int, frameW: Int = 0): List<Gray> {
+    fun prepareMulti(
+        ctx: Context,
+        asset: String,
+        frameH: Int,
+        frameW: Int = 0,
+        wide: Boolean = false,
+    ): List<Gray> {
         val bmp = runCatching {
             ctx.assets.open(asset).use { BitmapFactory.decodeStream(it) }
         }.getOrNull() ?: return emptyList()
         val shortSide = if (frameW > 0) minOf(frameW, frameH) else frameH
         val base = (shortSide / REF_H).coerceIn(0.45f, 1.9f)
-        val out = ArrayList<Gray>(3)
-        for (f in floatArrayOf(0.82f, 1.0f, 1.2f)) {
+        val scales = if (wide) SCALES_WIDE else SCALES_DEFAULT
+        val out = ArrayList<Gray>(scales.size)
+        for (f in scales) {
             val k = base * f
             val w = (bmp.width * k).toInt().coerceIn(8, 2048)
             val h = (bmp.height * k).toInt().coerceIn(8, 2048)

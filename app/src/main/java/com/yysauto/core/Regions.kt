@@ -175,6 +175,30 @@ object Regions {
     }
 
     /**
+     * 活动页（爬塔）挑战按钮的**搜索区**，返回相对坐标。
+     *
+     * 和 [challengeSearchFrac] 一样必须按短边锚定，不能写死画面百分比。
+     * 原来这里是写死的 `RectF(0.80, 0.72, 1.0, 1.0)`，虽然实测在 7 种常见比例
+     * 下都恰好罩住了按钮，但它是按**屏宽百分比**切的 —— 屏幕越宽，
+     * 左边界离按钮就越远，白白把一大片无关区域纳入搜索，误检机会成倍增加；
+     * 反过来在特别窄屏（如 4:3 平板）上余量又会被吃掉。
+     *
+     * 按短边锚定之后，“距右下角多远”只跟短边有关，任何比例下这块区域
+     * 都刚好贴着按钮，既不会漏也不会扩太多。
+     */
+    fun eventChallengeSearchFrac(): android.graphics.RectF {
+        sync()
+        val short = minOf(screenW, screenH).toFloat().coerceAtLeast(1f)
+        val w = screenW.toFloat().coerceAtLeast(1f)
+        val h = screenH.toFloat().coerceAtLeast(1f)
+        // 按钮实测占 0.154s 宽、0.163s 高，中心距右 0.084s、距下 0.099s。
+        // 取 0.30s × 0.34s 的角部方块，留足余量。
+        val left = ((w - short * 0.30f) / w).coerceIn(0f, 1f)
+        val top = ((h - short * 0.34f) / h).coerceIn(0f, 1f)
+        return android.graphics.RectF(left, top, 1f, 1f)
+    }
+
+    /**
      * 胜利界面点哪儿：底部那行“点击屏幕继续”一带。
      * 千万别点屏幕中间 —— 那里是队友头像，点开会弹个人资料，流程就卡住了。
      */

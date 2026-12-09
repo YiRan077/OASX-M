@@ -83,9 +83,20 @@ object Tuning {
     val ROI_SETTLE = RectF(0.18f, 0.30f, 0.94f, 0.99f)
 
     /** 右下角“挑战”菱形按钮：只认贴边那一小块 */
+    /**
+     * 【已废弃】右下角“挑战”按钮的搜索区。
+     *
+     * 不要再用写死画面百分比的做法：屏幕比例一变，同样的百分比就框到别处。
+     * 现在统一由 Regions 按**短边**锚定：
+     *   · 御魂房间 → Regions.challengeSearchFrac()
+     *   · 活动爬塔 → Regions.eventChallengeSearchFrac()
+     * 两个函数都保证任何屏幕比例下搜索区都贴着右下角按钮。
+     */
+    @Deprecated("改用 Regions.challengeSearchFrac() / eventChallengeSearchFrac()")
     val ROI_CHALLENGE = RectF(0.78f, 0.72f, 1.0f, 1.0f)
 
-    /** 活动页右下角的“挑战”按钮（奶油色菱形） */
+    /** 【已废弃】活动页“挑战”按钮搜索区，见 [ROI_CHALLENGE] 的说明 */
+    @Deprecated("改用 Regions.eventChallengeSearchFrac()")
     val ROI_EVENT_CHALLENGE = RectF(0.80f, 0.72f, 1.0f, 1.0f)
 
     /** 单次点击的按压时长（毫秒），真人一般在 40~120 */

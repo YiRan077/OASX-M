@@ -483,7 +483,11 @@ class Engine(private val ctx: Context) {
             tplWin = IconMatch.prepareMulti(ctx, "icon_win.png", bmp.height, bmp.width)
             tplSettle = IconMatch.prepareMulti(ctx, "icon_settle.png", bmp.height, bmp.width)
             tplChallenge = IconMatch.prepareMulti(ctx, "icon_challenge.png", bmp.height, bmp.width)
-            tplEventChallenge = IconMatch.prepareMulti(ctx, "icon_event_challenge.png", bmp.height, bmp.width)
+            // 活动挑战按钮：官方每期换皮、玩家截图比例也不统一，
+            // 用放宽的尺度组，避免「图标就在屏幕上却永远认不到」。
+            tplEventChallenge = IconMatch.prepareMulti(
+                ctx, "icon_event_challenge.png", bmp.height, bmp.width, wide = true
+            )
             tplW = bmp.width
             tplH = bmp.height
             val n = tplWin.size
@@ -590,7 +594,9 @@ class Engine(private val ctx: Context) {
         val tpls = ensureTemplates(bmp)
         val tpl = tpls.getOrNull(3) ?: return@withContext null
         val small = IconMatch.downscale(IconMatch.toGray(bmp), 4)
-        val hit = IconMatch.findMulti(small, tpl, Tuning.ROI_EVENT_CHALLENGE, Tuning.ICON_THRESHOLD) ?: return@withContext null
+        // 搜索区按“短边”锚在右下角，换屏幕比例不会跑偏。
+        val roi = Regions.eventChallengeSearchFrac()
+        val hit = IconMatch.findMulti(small, tpl, roi, Tuning.ICON_THRESHOLD) ?: return@withContext null
         val inv = 1f / (if (Capture.grabber.scale <= 0f) 1f else Capture.grabber.scale)
         Rect(
             (hit.rect.left * inv).toInt(),
@@ -723,10 +729,33 @@ class Engine(private val ctx: Context) {
 
     private suspend fun awaitEventChallenge(timeoutMs: Long): Rect? {
         val end = System.currentTimeMillis() + timeoutMs
+        var lastOcr = System.currentTimeMillis()
         while (running && System.currentTimeMillis() < end) {
             findEventChallenge()?.let {
                 Logs.add("认到挑战按钮 ${it.centerX()},${it.centerY()}")
                 return it
+            }
+            // 模板认不到时的兜底：直接找右下角“挑战”两个字。
+            //
+            // 为什么要有这一层：活动每期换皮，玩家截图比例也不统一，
+            // 模板对不上时如果只会等，就会一直干等到超时，看起来就是「毫无反应」。
+            // 认字虽然慢一点（受 OCR_GAP_MS 限制），但「挑战」二字是稳定的，
+            // 而且活动页右下角除了这个按钮不会有别的“挑战”。
+            val now = System.currentTimeMillis()
+            if (now - lastOcr >= OCR_GAP_MS) {
+                lastOcr = now
+                val hits = runCatching { rawHits() }.getOrDefault(emptyList())
+                if (hits.isNotEmpty()) {
+                    if (hits.any { isProfileText(it.text) }) {
+                        closeProfileIfAny(hits)
+                    } else {
+                        val btn = findChallengeText(hits)
+                        if (btn != null) {
+                            Logs.add("按文字认到挑战按钮 ${btn.centerX()},${btn.centerY()}")
+                            return btn
+                        }
+                    }
+                }
             }
             delay(Tuning.pollMs.random().toLong())
         }
