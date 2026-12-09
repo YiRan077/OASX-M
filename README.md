@@ -182,7 +182,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 可以直接在电脑上判断模板还能不能认到：
 
 ```powershell
-# 校验：输出了每个模板的 NCC 分数（阈值 0.80，挑战类 0.84）
+# 校验：输出了每个模板的 NCC 分数（阈值 0.80，挑战类 0.84，活动页挑战 0.72）
 python tools\template_check.py ..\shots\game1.png
 
 # 重裁：参数是 截图 模板名 左 上 右 下（相对坐标 0~1）
