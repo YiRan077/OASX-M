@@ -30,8 +30,8 @@ android {
         applicationId = "com.yysauto"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 6
+        versionName = "1.5"
     }
 
     signingConfigs {
@@ -97,5 +97,6 @@ dependencies {
     // 中文离线文字识别（内置模型，不依赖 GMS）
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 }
+
 
 

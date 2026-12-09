@@ -347,12 +347,30 @@ class Engine(private val ctx: Context) {
         for (attempt in 0 until 3) {
             if (attempt == 0) {
                 tapSettleZone()
-            } else if (attempt == 1) {
-                val p = runCatching { promptHit(rawHits()) }.getOrNull()
-                if (p != null) Human.tapIn(p.rect, Capture.overlayRect)
-                else Human.tapIn(Regions.advanceZone(), Capture.overlayRect)
             } else {
-                Human.tapIn(Regions.advanceZone(), Capture.overlayRect)
+                // 【关键】补点之前必须重新确认“还停在结算页”。
+                //
+                // 以前这里是无条件点的，只要上一帧还认到福袋就继续点。问题是：
+                //   · 福袋识别偶尔会抖动一下（背景、动画、掉帧都会影响分数）；
+                //   · 结算页往往一下就过了，画面已经切回活动页；
+                // 这时候再点 advanceZone，落点就压到游戏界面上了 ——
+                // 用户实测被点开了「喂食小纸人」那种活动建筑，整轮直接卡住。
+                // 现在只要看不到福袋、也看不到“点击屏幕继续”，就认为结算已经走了，
+                // 立刻收手，一次多余的点都不发。
+                val hits = runCatching { rawHits() }.getOrDefault(emptyList())
+                if (hits.any { isProfileText(it.text) }) {
+                    closeProfileIfAny(hits)
+                    return
+                }
+                val prompt = promptHit(hits)
+                val bagStill = findIcons().second != null
+                if (prompt == null && !bagStill) {
+                    // 结算页已经走了，这场就是完成了，别再点
+                    return
+                }
+                if (prompt != null) Human.tapIn(prompt.rect, Capture.overlayRect)
+                else Human.tapIn(Regions.advanceZone(), Capture.overlayRect)
+                Logs.add("结算还没推进，换个位置再点（第 ${attempt + 1} 次）")
             }
 
             // 福袋消失 = 结算页走了，这就是成功，不用再 OCR
@@ -369,7 +387,6 @@ class Engine(private val ctx: Context) {
                 // 福袋没认到、也没提示：多半是认图的间隔，直接算推进
                 return
             }
-            Logs.add("结算还没推进，换个位置再点（第 ${attempt + 1} 次）")
         }
         Logs.add("结算点了 3 次都没推进，先按这场算完成")
     }
@@ -760,16 +777,31 @@ class Engine(private val ctx: Context) {
      * 判据同样是“准备页特征整个消失”，不是“图标消失”（图标认不到时后者会瞬间误判）。
      */
     private suspend fun startBattleByIcon(): Boolean {
-        for (attempt in 1..4) {
+        var backTries = 0
+        // 允许比 4 次多几次：中间会插“按返回关弹窗”的自救，不算普通重试
+        for (attempt in 1..6) {
             if (!running) return false
             status = "找开战"
             notifyUpdate()
-            val rect = awaitEventChallenge(Tuning.CHALLENGE_TIMEOUT_MS)
+            // 第一次给足时间；重试时缩短，避免弹窗一直被当成“在等按钮”干等 40 秒
+            val wait = if (attempt == 1) Tuning.CHALLENGE_TIMEOUT_MS else 12_000L
+            val rect = awaitEventChallenge(wait)
             if (rect == null) {
                 // 认不到图标：可能已经在战斗里了，也可能界面不对。
                 // 只有确认“确实不在活动准备页”才当成功，别虚报。
                 val hits = runCatching { rawHits() }.getOrDefault(emptyList())
                 if (hits.isNotEmpty() && !isPrepPage(hits)) return true
+                // 最常见的第三种原因：误触弹出了面板/弹窗，把整页盖住。
+                // 用户实测被点开过「喂食小纸人」这种活动建筑 —— 它盖在页面上，
+                // 挑战按钮虽然还露一角，但已经点不动了，脚本却只会“等不到就停”。
+                // 这里按一次返回键把弹窗关掉再找，连续两次还不行才真放弃。
+                if (backTries < 2) {
+                    backTries++
+                    Logs.add("没认到挑战按钮，先按返回关掉可能的弹窗（第 $backTries 次）")
+                    runCatching { AutoAccessibilityService.back() }
+                    delay(1_000)
+                    continue
+                }
                 Logs.add("没认到活动的挑战按钮")
                 return false
             }
@@ -789,6 +821,14 @@ class Engine(private val ctx: Context) {
                 }
             }
             Logs.add("挑战没点进去，再点一次（第 $attempt 次）")
+            // 点了没反应，最常见的原因还是有弹窗盖在上面（模态弹窗会吞掉点击）。
+            // 同样按返回键关掉再重试，别傻点。
+            if (backTries < 2) {
+                backTries++
+                Logs.add("按钮点了没反应，按返回关掉可能的弹窗（第 $backTries 次）")
+                runCatching { AutoAccessibilityService.back() }
+                delay(1_000)
+            }
         }
         Logs.add("挑战点了 4 次还没进战斗，先停一下")
         return false
