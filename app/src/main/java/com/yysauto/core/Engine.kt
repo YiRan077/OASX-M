@@ -277,8 +277,14 @@ class Engine(private val ctx: Context) {
                     continue
                 }
                 // 回到活动页（文字版兜底）：模板万一对不上，靠页面上的固定词也能认出来。
-                // 放在这里是因为 hits 已经算好了，不额外花 OCR。
-                if (mode == Mode.EVENT && leftEventPage && isEventPageText(hits)) {
+                //
+                // 这里必须排除“还看得见‘点击屏幕继续’”的情况：那句话只出现在
+                // 胜利/结算屏上，有它就说明**还没打完**，不能算回到活动页。
+                // 光靠 isEventPageText 是不够的 —— 结算界面上的道具名、背景字
+                // 都可能被 OCR 拼出“挑战”之类，误判一次就白记一场。
+                if (mode == Mode.EVENT && leftEventPage &&
+                    promptHit(hits) == null && isEventPageText(hits)
+                ) {
                     Logs.add("已回到活动页（按文字认到），这场算完成")
                     return true
                 }
@@ -679,10 +685,37 @@ class Engine(private val ctx: Context) {
         out
     }
 
-    /** 原始文字块，不套词表（给弹窗这类特殊判断用） */
+    /**
+     * 原始文字块，不套词表（给弹窗这类特殊判断用）。
+     *
+     * 【重要】必须把**自己悬浮面板**覆盖的区域剔除掉。
+     *
+     * 踩过的坑：面板上会滚动显示运行日志，里面就有「认到挑战按钮 1180,592」
+     * 「没认到活动的挑战按钮」这类句子。OCR 读的是整屏，会把这些日志当成
+     * 游戏界面上的字，于是「挑战」二字永远存在 —— 活动模式的
+     * “回到活动页就算打完”判据直接被自己面板的日志点亮，
+     * 表现就是：明明还停在结算界面，日志却写「已回到活动页，这场算完成」，
+     * 提前收工，接着在结算屏上找开战按钮，当然找不到，于是停住。
+     *
+     * 面板是浮在游戏上的，不属于游戏画面，任何文字判断都不该看见它。
+     */
     private suspend fun rawHits(): List<Hit> = withContext(Dispatchers.Default) {
         val bmp = frames() ?: return@withContext emptyList()
-        runCatching { Ocr.scan(bmp, Capture.grabber.scale) }.getOrDefault(emptyList())
+        val all = runCatching { Ocr.scan(bmp, Capture.grabber.scale) }.getOrDefault(emptyList())
+        val panel = Capture.overlayRect ?: return@withContext all
+        // 稍微放大一圈，避免 OCR 框恰好压在面板边缘时漏掉
+        val pad = (minOf(Regions.screenW, Regions.screenH) * 0.01f).toInt().coerceAtLeast(4)
+        val guarded = Rect(
+            panel.left - pad, panel.top - pad,
+            panel.right + pad, panel.bottom + pad
+        )
+        all.filterNot { hit ->
+            runCatching {
+                guarded.intersects(
+                    hit.rect.left, hit.rect.top, hit.rect.right, hit.rect.bottom
+                )
+            }.getOrDefault(false)
+        }
     }
 
     private fun pick(list: List<Scored>, target: Target): Rect? {
