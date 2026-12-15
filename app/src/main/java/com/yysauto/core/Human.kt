@@ -13,7 +13,8 @@ import kotlin.random.Random
  *   1) 每次等待都落在区间内的随机值，而且分布偏向中间而不是均匀；
  *   2) 落点是按钮有效区内的随机点，永远不会是正中心；
  *   3) 按压时长随机；
- *   4) 偶发的多余停顿与多余轻点，打乱固定节拍。
+ *   4) 偶发的多余停顿，打乱固定节拍。
+ * （不再做“点完再补一下”：切屏瞬间补点会落到新界面的按钮上。）
  */
 object Human {
 
@@ -134,4 +135,3 @@ object Human {
         return Rect(cx - out.width() / 2, cy - out.height() / 2, cx + out.width() / 2, cy + out.height() / 2)
     }
 }
-

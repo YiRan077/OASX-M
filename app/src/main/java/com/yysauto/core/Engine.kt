@@ -68,6 +68,12 @@ class Engine(private val ctx: Context) {
     private var lastChallenge: Rect? = null
     private var nextRestAt = 0
 
+    /**
+     * 最近一次开战时，是否真的确认过“已经离开活动页”（挑战按钮消失/已点准备）。
+     * 这是 winThenSettle 判断“是不是打完回来了”的起点，绝不能凭“模板认不到”就置真。
+     */
+    private var eventBattleVerified = false
+
     // 图标模板按当前画面尺寸缓存，换分辨率/旋转时重建；每个图标存多个尺度，适配不同手机
     private var tplWin: List<Gray> = emptyList()
     private var tplSettle: List<Gray> = emptyList()
@@ -158,9 +164,18 @@ class Engine(private val ctx: Context) {
             }
 
             // 结算界面和御魂通用：认胜利鼓 → 点一下；认结算福袋 → 再点一下
-            if (!winThenSettle(timeoutMs = 120_000)) {
-                if (running) finish("等不到结算界面，已停止")
-                return
+            when (winThenSettle(timeoutMs = 120_000)) {
+                RoundOutcome.COMPLETE -> {}
+                RoundOutcome.NOT_STARTED -> {
+                    // 战斗根本没开起来（比如停在阵容准备页又退回来了）：
+                    // 回到循环开头重新开战，绝不能把这一轮记成完成。
+                    if (!running) return
+                    continue
+                }
+                RoundOutcome.FAILED -> {
+                    if (running) finish("等不到结算界面，已停止")
+                    return
+                }
             }
 
             done++
@@ -189,7 +204,7 @@ class Engine(private val ctx: Context) {
      * 胜利界面有时一闪就过去了，所以两个图标一起盯着：
      * 鼓没认到没关系，只要福袋认到就点。
      */
-    private suspend fun winThenSettle(timeoutMs: Long = Tuning.winTimeoutMs(mode)): Boolean {
+    private suspend fun winThenSettle(timeoutMs: Long = Tuning.winTimeoutMs(mode)): RoundOutcome {
         // 打完是两屏：先“点击屏幕继续”（胜利），再是带福袋的结算，各点一下。
         // 节奏要点：正常路径只做“抓帧 + 认图”；OCR 又慢又贵，做多了整轮会一顿一顿的，
         // 所以只在“盯着一直没动静”时才做一次，两次之间至少隔 OCR_GAP_MS。
@@ -197,12 +212,15 @@ class Engine(private val ctx: Context) {
         val enteredAt = System.currentTimeMillis()
         var winDone = false
         var textTaps = 0
+        var readyTries = 0
         var lastTextTap = 0L
         var lastOcr = enteredAt
         // 活动模式专用：是否“真的离开过活动页”。
         // 打完会回到活动页，所以“又看到挑战按钮”本身就意味着这场结束了 ——
         // 但必须要求先离开过，否则开战没点进去时会凭空记一场（假场次）。
-        var leftEventPage = mode != Mode.EVENT
+        var leftEventPage = mode != Mode.EVENT || eventBattleVerified
+        eventBattleVerified = false
+        var noChallengeOcr = 0
         var lastPageCheck = 0L
         status = "等胜利/结算"
         notifyUpdate()
@@ -241,7 +259,7 @@ class Engine(private val ctx: Context) {
                 settleAndConfirm()
                 // 队长还会弹“是否邀请队友继续进行战斗？”，点确定继续
                 confirmTeamContinue()
-                return true
+                return RoundOutcome.COMPLETE
             }
 
             val now = System.currentTimeMillis()
@@ -256,16 +274,23 @@ class Engine(private val ctx: Context) {
             // （用户确认过图标模板是同一套），比认活动名、认背景可靠得多。
             // 前提是 leftEventPage：必须**先看到过非活动页**（=真的进过战斗），
             // 否则开战没成功时会立刻满足条件，凭空多记一场。
-            if (mode == Mode.EVENT && now - lastPageCheck >= 900) {
+            // 至少给战斗加载 3 秒：开战成功判据已经验证过，但万一验证本身被
+            // 异常帧骗过，也不能在点完挑战的 0.9 秒内就把“还在活动页”算成打完。
+            if (mode == Mode.EVENT && now - enteredAt >= 3_000 && now - lastPageCheck >= 900) {
                 lastPageCheck = now
                 if (findEventChallenge() != null) {
                     if (leftEventPage) {
                         Logs.add("已回到活动页，这场算完成")
-                        return true
+                        return RoundOutcome.COMPLETE
                     }
-                } else {
-                    leftEventPage = true
                 }
+                // 注意：模板认不到 ≠ 已经离开活动页。
+                // 活动每期换皮，模板本来就经常认不到（日志里的
+                // 「按文字认到挑战按钮」就是模板失手）。以前这里一认不到
+                // 就把 leftEventPage 置真，于是下一轮 OCR 只要在活动页上看到
+                // 「挑战」二字，就立刻「已回到活动页，这场算完成」—— 开战
+                // 根本没点进去也白记一场。现在“离开过”统一交给下面 OCR：
+                // 必须确认挑战按钮（模板或文字）真的不在了，才允许置真。
             }
 
             if (now - lastOcr >= OCR_GAP_MS && now - enteredAt >= 3_000) {
@@ -276,25 +301,74 @@ class Engine(private val ctx: Context) {
                     closeProfileIfAny(hits)
                     continue
                 }
-                // 回到活动页（文字版兜底）：模板万一对不上，靠页面上的固定词也能认出来。
-                //
-                // 这里必须排除“还看得见‘点击屏幕继续’”的情况：那句话只出现在
-                // 胜利/结算屏上，有它就说明**还没打完**，不能算回到活动页。
-                // 光靠 isEventPageText 是不够的 —— 结算界面上的道具名、背景字
-                // 都可能被 OCR 拼出“挑战”之类，误判一次就白记一场。
-                if (mode == Mode.EVENT && leftEventPage &&
-                    promptHit(hits) == null && isEventPageText(hits)
-                ) {
-                    Logs.add("已回到活动页（按文字认到），这场算完成")
-                    return true
+                // 五倍确认框 / 五倍道具框：这是误触底栏「五倍」出来的。
+                // 绝不能被当成“已回到活动页”，先关掉再继续。
+                if (isFiveTimesDialog(hits)) {
+                    closeFiveTimesDialog(hits)
+                    continue
+                }
+                // 阵容准备页：点了底栏「阵容」或是某些活动挑战后要先点「准备」。
+                // 这里补一层兜底，正常路径在 startBattleByIcon 里已经处理。
+                if (mode == Mode.EVENT) {
+                    val ready = findReadyButton(hits)
+                    if (ready != null && isLineupPrepScreen(hits)) {
+                        if (readyTries >= 2) {
+                            Logs.add("准备界面反反复复出现，先回去重新找挑战")
+                            return RoundOutcome.NOT_STARTED
+                        }
+                        readyTries++
+                        Logs.add("还停在准备界面，点“准备”继续")
+                        Human.delay(Tuning.preChallenge(mode))
+                        tap(ready)
+                        when (awaitPrepScreenGone(8_000)) {
+                            PrepGone.MAIN -> {
+                                Logs.add("点准备后又回到了活动页，这场没开，重新来")
+                                return RoundOutcome.NOT_STARTED
+                            }
+                            PrepGone.STILL -> {
+                                Logs.add("“准备”没点动，等下一轮再看")
+                                continue
+                            }
+                            PrepGone.LEFT -> {
+                                // 已经确认准备页消失 = 确实离开过活动页/准备页，
+                                // 后面再看到挑战按钮就可以算这一场结束。
+                                leftEventPage = true
+                                noChallengeOcr = 0
+                                Logs.add("准备后进入战斗，继续等结算")
+                                continue
+                            }
+                        }
+                    }
+                }
+                // 回到活动页（文字版兜底）：
+                // 判据必须是“挑战按钮”本身，而不是活动页上某个固定词。
+                // 活动每期换皮，模板可能认不到，所以“模板/文字都看不到挑战”
+                // 才算真的离开过；并且要连续两轮 OCR 都看不到，避免一帧抖动。
+                if (mode == Mode.EVENT) {
+                    val challengeText = findChallengeText(hits)
+                    if (challengeText != null) {
+                        noChallengeOcr = 0
+                        // 按钮还在 = 还在活动页。只有确实离开过才允许算完成。
+                        if (leftEventPage && promptHit(hits) == null) {
+                            Logs.add("已回到活动页（按文字认到挑战按钮），这场算完成")
+                            return RoundOutcome.COMPLETE
+                        }
+                    } else {
+                        noChallengeOcr++
+                        if (noChallengeOcr >= 2) leftEventPage = true
+                        // 注意：这里**不再**用“队伍预设/奖励预览”等页面词兜底完成。
+                        // 那些词在开战失败的活动页上也有；一旦挑战按钮 OCR 认不到，
+                        // 就会把“根本没开”的一轮当成打完。宁可停，也不虚报一场。
+                        // 直接回活动页、没有结算屏的情况由下面的 winDone + 严格准备页判据兜住。
+                    }
                 }
                 // 有的活动打完直接回活动页，没有结算屏：看到准备页就当这场结束。
                 // 这里必须用严格版：宽松版只要出现“挑战”两个字就算准备页，
                 // 而结算界面右下角那行“点击屏幕继续”附近很容易被 OCR 拼出“挑战”，
-                // 一误判就直接 return true，等于把**没结算的这场**当成打完了。
+                // 一误判就直接算完成，等于把**没结算的这场**当成打完了。
                 if (winDone && isPrepPageStrict(hits)) {
                     Logs.add("打完直接回到准备页，这场算完成")
-                    return true
+                    return RoundOutcome.COMPLETE
                 }
                 // 兜底：那行“点击屏幕继续”就是打完的那屏。
                 // 真机战斗里也偶尔会把别的字认成这样，所以要求：不在战斗界面 + 连续两次确认。
@@ -308,31 +382,50 @@ class Engine(private val ctx: Context) {
                     val prompt = promptHit(hits)
                     promptStreak = if (prompt != null) promptStreak + 1 else 0
                     if (prompt != null && promptStreak >= 2) {
-                        textTaps++
-                        promptStreak = 0
-                        Logs.add("看到“${prompt.text}”，点它（第 $textTaps 次）")
-                        status = if (textTaps <= 1) "胜利→继续" else "结算→继续"
-                        notifyUpdate()
-                        Human.delay(if (textTaps <= 1) Tuning.winClickMs else Tuning.settleClickMs(mode))
+                        val next = textTaps + 1
+                        Human.delay(if (next <= 1) Tuning.winClickMs else Tuning.settleClickMs(mode))
                         lastTextTap = now
-                        if (textTaps <= 1) {
+                        if (next <= 1) {
                             // 第一屏（胜利）：点一次就够，接着等结算。
-                            // 渠道服这行字在右下角、官服在中间，位置不固定，
-                            // 所以有识别框就直接点那行字本身，别用写死的区域。
-                            Human.tapIn(prompt.rect, Capture.overlayRect)
+                            // 渠道服这行字在右下角、官服在中间，位置不固定；
+                            // 所以不点这行字本身，改点底部安全带，哪一屏都能推进。
+                            //
+                            // 【关键】停顿之后必须**再 OCR 一次**确认这行字还在。
+                            // 胜利屏一闪而过，停顿里如果已经切回活动页，再按旧坐标
+                            // 点下去就可能正好压在活动页底栏的「阵容/五倍/自动/纸人」上
+                            //（渠道服这句字就在右下角）。确认不了宁可不点。
+                            val again = promptHit(runCatching { rawHits() }.getOrDefault(emptyList()))
+                            if (again == null) {
+                                Logs.add("准备点“点击屏幕继续”时这屏已经切走了，不点")
+                                continue
+                            }
+                            textTaps = next
+                            promptStreak = 0
+                            Logs.add("看到“${again.text}”，点它（第 $next 次）")
+                            status = "胜利→继续"
+                            notifyUpdate()
+                            // 别直接点那行字：渠道服这行字正好在右下角，和活动页底栏
+                            // 的「五倍/自动/纸人」重叠；哪怕 OCR 刚确认过，切屏瞬间也可能
+                            // 落到底栏上。改点底部安全带（整屏可点，点哪儿都算继续）。
+                            Human.tapIn(Regions.advanceZone(), Capture.overlayRect)
                             winDone = true
                             continue
                         }
                         // 第二屏（结算）：点完要确认真的推进了
+                        promptStreak = 0
+                        textTaps = next
+                        Logs.add("看到“${prompt.text}”，点它（第 $next 次）")
+                        status = "结算→继续"
+                        notifyUpdate()
                         settleAndConfirm()
                         confirmTeamContinue()
-                        return true
+                        return RoundOutcome.COMPLETE
                     }
                 }
             }
             delay(Tuning.pollMs.random().toLong())
         }
-        return false
+        return RoundOutcome.FAILED
     }
 
     /**
@@ -346,6 +439,35 @@ class Engine(private val ctx: Context) {
     private suspend fun settleAndConfirm() {
         for (attempt in 0 until 3) {
             if (attempt == 0) {
+                // 【关键】第一次盲点之前也要确认“真的还在结算/胜利屏”。
+                //
+                // 用户实测：结算页消失得比识别快，这一下盲点就落到刚回来的
+                // 活动页底栏上，点开阵容/五倍/喂食小纸人，然后整轮卡住。
+                // 福袋在 → 直接点；福袋不在 → 再 OCR 看看到底是什么界面，
+                // 已经回到活动页/准备页/五倍弹窗就立刻收手。
+                val bag = findIcons().second
+                if (bag == null) {
+                    val guardHits = runCatching { rawHits() }.getOrDefault(emptyList())
+                    // 先看“点击屏幕继续”：结算/胜利屏上即使奖励里有“挑战券”之类
+                    // 的字，也仍然是结算屏，不能因为 isEventPageText 就收手。
+                    val guardPrompt = promptHit(guardHits)
+                    if (guardPrompt == null) {
+                        if (isFiveTimesDialog(guardHits)) {
+                            closeFiveTimesDialog(guardHits)
+                            return
+                        }
+                        if (findChallengeText(guardHits) != null || isEventPageText(guardHits)) {
+                            Logs.add("结算盲点前发现已经回到活动页，取消这一下")
+                            return
+                        }
+                        if (findReadyButton(guardHits) != null && isLineupPrepScreen(guardHits)) {
+                            Logs.add("结算盲点前发现停在准备页，取消这一下")
+                            return
+                        }
+                        Logs.add("结算盲点前看不到福袋也看不到提示，先不点")
+                        return
+                    }
+                }
                 tapSettleZone()
             } else {
                 // 【关键】补点之前必须重新确认“还停在结算页”。
@@ -362,14 +484,17 @@ class Engine(private val ctx: Context) {
                     closeProfileIfAny(hits)
                     return
                 }
+                if (isFiveTimesDialog(hits)) {
+                    closeFiveTimesDialog(hits)
+                    return
+                }
                 val prompt = promptHit(hits)
                 val bagStill = findIcons().second != null
                 if (prompt == null && !bagStill) {
                     // 结算页已经走了，这场就是完成了，别再点
                     return
                 }
-                if (prompt != null) Human.tapIn(prompt.rect, Capture.overlayRect)
-                else Human.tapIn(Regions.advanceZone(), Capture.overlayRect)
+                Human.tapIn(Regions.advanceZone(), Capture.overlayRect)
                 Logs.add("结算还没推进，换个位置再点（第 ${attempt + 1} 次）")
             }
 
@@ -506,9 +631,13 @@ class Engine(private val ctx: Context) {
             }
 
             // 胜利鼓 → 点一下；结算福袋 → 再点一下（鼓一闪而过也没关系）
-            if (!winThenSettle()) {
-                if (running) finish("等不到结算界面，已停止")
-                return
+            when (winThenSettle()) {
+                RoundOutcome.COMPLETE -> {}
+                RoundOutcome.NOT_STARTED -> continue
+                RoundOutcome.FAILED -> {
+                    if (running) finish("等不到结算界面，已停止")
+                    return
+                }
             }
 
             done++
@@ -527,6 +656,28 @@ class Engine(private val ctx: Context) {
     // ---------------- 认图 ----------------
 
     private enum class Kind { WIN, SETTLE, CHALLENGE }
+
+    /** 一场战斗的结果：打完了 / 根本没打（停在准备页又退回了活动页）/ 超时失败 */
+    private enum class RoundOutcome { COMPLETE, NOT_STARTED, FAILED }
+
+    /** 活动页当前看到的是什么 */
+    private sealed class EventView {
+        data class Challenge(val rect: Rect) : EventView()
+        data class Ready(val rect: Rect) : EventView()
+        object InBattle : EventView()
+        object Unknown : EventView()
+    }
+
+    /** 点了挑战之后，等来的结果 */
+    private sealed class TapWait {
+        object Gone : TapWait()
+        object Dialog : TapWait()
+        data class Ready(val rect: Rect) : TapWait()
+        object Timeout : TapWait()
+    }
+
+    /** 点完“准备”之后，准备界面变成了什么 */
+    private enum class PrepGone { MAIN, LEFT, STILL }
 
     /**
      * 准备（或复用）模板。
@@ -773,100 +924,255 @@ class Engine(private val ctx: Context) {
         if (mode == Mode.EVENT) startBattleByIcon() else startBattleAtCorner()
 
     /**
-     * 爬塔：认挑战图标 → 点 → 确认真的进战斗了。
-     * 判据同样是“准备页特征整个消失”，不是“图标消失”（图标认不到时后者会瞬间误判）。
+     * 爬塔：认挑战图标/文字 → 点 → 确认真的进战斗了。
+     *
+     * 判据必须和“找按钮”用同一套：
+     *   · 模板认到 → 点完模板消失；
+     *   · 文字认到 → 点完文字也必须消失。
+     *
+     * 以前无论怎么认到，点完都只问“模板还在不在”。模板本来就不认识这一期活动时，
+     * 这个条件瞬间成立：五倍弹窗、准备页、甚至点击被弹窗吞掉，都会被当成开战成功，
+     * 然后凭空记一场（日志里的「按文字认到挑战按钮」+「已回到活动页」就是假场次）。
      */
     private suspend fun startBattleByIcon(): Boolean {
-        var backTries = 0
-        // 允许比 4 次多几次：中间会插“按返回关弹窗”的自救，不算普通重试
+        eventBattleVerified = false
+        var readyTries = 0
         for (attempt in 1..6) {
             if (!running) return false
             status = "找开战"
             notifyUpdate()
             // 第一次给足时间；重试时缩短，避免弹窗一直被当成“在等按钮”干等 40 秒
             val wait = if (attempt == 1) Tuning.CHALLENGE_TIMEOUT_MS else 12_000L
-            val rect = awaitEventChallenge(wait)
-            if (rect == null) {
-                // 认不到图标：可能已经在战斗里了，也可能界面不对。
-                // 只有确认“确实不在活动准备页”才当成功，别虚报。
-                val hits = runCatching { rawHits() }.getOrDefault(emptyList())
-                if (hits.isNotEmpty() && !isPrepPage(hits)) return true
-                // 最常见的第三种原因：误触弹出了面板/弹窗，把整页盖住。
-                // 用户实测被点开过「喂食小纸人」这种活动建筑 —— 它盖在页面上，
-                // 挑战按钮虽然还露一角，但已经点不动了，脚本却只会“等不到就停”。
-                // 这里按一次返回键把弹窗关掉再找，连续两次还不行才真放弃。
-                if (backTries < 2) {
-                    backTries++
-                    Logs.add("没认到挑战按钮，先按返回关掉可能的弹窗（第 $backTries 次）")
-                    runCatching { AutoAccessibilityService.back() }
-                    delay(1_000)
-                    continue
+            when (val view = awaitEventView(wait)) {
+                is EventView.Challenge -> {
+                    status = "开战"
+                    notifyUpdate()
+                    Human.delay(Tuning.preChallenge(mode))
+                    tap(view.rect)
+                    when (val result = waitAfterChallengeTap(12_000)) {
+                        TapWait.Gone -> {
+                            eventBattleVerified = true
+                            Logs.add("挑战按钮已从画面消失，确认进战斗")
+                            return true
+                        }
+                        TapWait.Dialog -> {
+                            // 五倍框已经在 waitAfterChallengeTap 里关掉了
+                            Logs.add("挑战没开起来，被五倍弹窗挡住了，重试")
+                            continue
+                        }
+                        is TapWait.Ready -> {
+                            if (readyTries >= 2) {
+                                Logs.add("点挑战后反复进准备页，先停一下")
+                                return false
+                            }
+                            readyTries++
+                            Logs.add("点挑战后进入准备页，点“准备”继续")
+                            when (tapReadyAndWait(result.rect)) {
+                                PrepGone.LEFT -> {
+                                    eventBattleVerified = true
+                                    return true
+                                }
+                                PrepGone.MAIN -> {
+                                    Logs.add("点准备后又回到活动页，重新找挑战")
+                                    continue
+                                }
+                                PrepGone.STILL -> Logs.add("“准备”没点动，稍后重试")
+                            }
+                        }
+                        TapWait.Timeout -> {
+                            Logs.add("挑战没点进去，再点一次（第 $attempt 次）")
+                            // 这里不再盲按系统返回：活动页一退就整轮停摆。
+                            // 真正有弹窗时，waitAfterChallengeTap 已经按特征关掉了。
+                        }
+                    }
                 }
-                Logs.add("没认到活动的挑战按钮")
-                return false
-            }
-            status = "开战"
-            notifyUpdate()
-            Human.delay(Tuning.preChallenge(mode))
-            tap(rect)
-            // 等按钮消失（连续两次，避免掉帧误判）
-            val t0 = System.currentTimeMillis()
-            var gone = 0
-            while (running && System.currentTimeMillis() - t0 < 12_000) {
-                delay(600)
-                if (findEventChallenge() == null) {
-                    if (++gone >= 2) return true
-                } else {
-                    gone = 0
+                is EventView.Ready -> {
+                    if (readyTries >= 2) {
+                        Logs.add("准备界面一直过不去，先停一下")
+                        return false
+                    }
+                    readyTries++
+                    Logs.add("当前在阵容准备页，点“准备”开战")
+                    when (tapReadyAndWait(view.rect)) {
+                        PrepGone.LEFT -> {
+                            eventBattleVerified = true
+                            return true
+                        }
+                        PrepGone.MAIN -> {
+                            Logs.add("点准备后还是活动页，重新找挑战")
+                            continue
+                        }
+                        PrepGone.STILL -> Logs.add("“准备”没点动，稍后重试")
+                    }
                 }
-            }
-            Logs.add("挑战没点进去，再点一次（第 $attempt 次）")
-            // 点了没反应，最常见的原因还是有弹窗盖在上面（模态弹窗会吞掉点击）。
-            // 同样按返回键关掉再重试，别傻点。
-            if (backTries < 2) {
-                backTries++
-                Logs.add("按钮点了没反应，按返回关掉可能的弹窗（第 $backTries 次）")
-                runCatching { AutoAccessibilityService.back() }
-                delay(1_000)
+                EventView.InBattle -> {
+                    eventBattleVerified = true
+                    Logs.add("没认到挑战按钮，按“已经在战斗”处理")
+                    return true
+                }
+                EventView.Unknown -> {
+                    Logs.add("没认到活动的挑战按钮")
+                    return false
+                }
             }
         }
-        Logs.add("挑战点了 4 次还没进战斗，先停一下")
+        Logs.add("挑战试了多次还没进战斗，先停一下")
         return false
     }
 
-    private suspend fun awaitEventChallenge(timeoutMs: Long): Rect? {
+    /**
+     * 在活动页 / 准备页 / 战斗页之间等一个可操作的信号。
+     * 模板和 OCR 都会用；OCR 同时负责关掉资料面板和五倍弹窗。
+     */
+    private suspend fun awaitEventView(timeoutMs: Long): EventView {
         val end = System.currentTimeMillis() + timeoutMs
-        var lastOcr = System.currentTimeMillis()
+        var lastOcr = 0L
+        var unknown = 0
         while (running && System.currentTimeMillis() < end) {
-            findEventChallenge()?.let {
-                Logs.add("认到挑战按钮 ${it.centerX()},${it.centerY()}")
-                return it
-            }
-            // 模板认不到时的兜底：直接找右下角“挑战”两个字。
-            //
-            // 为什么要有这一层：活动每期换皮，玩家截图比例也不统一，
-            // 模板对不上时如果只会等，就会一直干等到超时，看起来就是「毫无反应」。
-            // 认字虽然慢一点（受 OCR_GAP_MS 限制），但「挑战」二字是稳定的，
-            // 而且活动页右下角除了这个按钮不会有别的“挑战”。
             val now = System.currentTimeMillis()
             if (now - lastOcr >= OCR_GAP_MS) {
                 lastOcr = now
                 val hits = runCatching { rawHits() }.getOrDefault(emptyList())
-                if (hits.isNotEmpty()) {
-                    if (hits.any { isProfileText(it.text) }) {
-                        closeProfileIfAny(hits)
-                    } else {
-                        val btn = findChallengeText(hits)
-                        if (btn != null) {
-                            Logs.add("按文字认到挑战按钮 ${btn.centerX()},${btn.centerY()}")
-                            return btn
-                        }
-                    }
+                if (hits.any { isProfileText(it.text) }) {
+                    closeProfileIfAny(hits)
+                    continue
                 }
+                if (isFiveTimesDialog(hits)) {
+                    closeFiveTimesDialog(hits)
+                    continue
+                }
+                val ready = findReadyButton(hits)
+                if (ready != null && isLineupPrepScreen(hits)) {
+                    Logs.add("按文字认到准备按钮 ${ready.centerX()},${ready.centerY()}")
+                    return EventView.Ready(ready)
+                }
+                val challenge = findChallengeText(hits)
+                if (challenge != null) {
+                    Logs.add("按文字认到挑战按钮 ${challenge.centerX()},${challenge.centerY()}")
+                    return EventView.Challenge(challenge)
+                }
+                // 既没有挑战按钮，也不像活动页/准备页：连续两轮才认为已经在战斗里，
+                // 避免加载动画、一帧糊图就把没开的场次当成已开。
+                if (hits.isNotEmpty() && !isEventPageText(hits) && !isPrepPage(hits)) {
+                    if (++unknown >= 2) return EventView.InBattle
+                } else {
+                    unknown = 0
+                }
+            }
+            findEventChallenge()?.let {
+                Logs.add("认到挑战按钮 ${it.centerX()},${it.centerY()}")
+                return EventView.Challenge(it)
             }
             delay(Tuning.pollMs.random().toLong())
         }
-        return null
+        return EventView.Unknown
+    }
+
+    /**
+     * 点了挑战之后，等“真的离开活动页”。
+     *
+     * 关键：模板和文字必须同时安静下来，并且至少跑过两轮 OCR。
+     * 只问模板的话，模板认不到的活动 100% 会瞬间误判成开战成功。
+     */
+    private suspend fun waitAfterChallengeTap(timeoutMs: Long): TapWait {
+        val start = System.currentTimeMillis()
+        var lastOcr = start
+        var ocrRuns = 0
+        var quiet = 0
+        while (running && System.currentTimeMillis() - start < timeoutMs) {
+            delay(600)
+            val now = System.currentTimeMillis()
+            if (now - lastOcr >= OCR_GAP_MS) {
+                lastOcr = now
+                ocrRuns++
+                val hits = runCatching { rawHits() }.getOrDefault(emptyList())
+                if (hits.any { isProfileText(it.text) }) {
+                    closeProfileIfAny(hits)
+                    quiet = 0
+                    continue
+                }
+                if (isFiveTimesDialog(hits)) {
+                    closeFiveTimesDialog(hits)
+                    Logs.add("挑战点开后弹了五倍确认框，已关掉")
+                    return TapWait.Dialog
+                }
+                val ready = findReadyButton(hits)
+                if (ready != null && isLineupPrepScreen(hits)) {
+                    Logs.add("挑战点开后进入准备页")
+                    return TapWait.Ready(ready)
+                }
+                if (findChallengeText(hits) != null) {
+                    // 挑战文字还在 = 还停在活动页，说明这一下没点进去
+                    quiet = 0
+                    continue
+                }
+            }
+            if (findEventChallenge() != null) {
+                quiet = 0
+            } else if (ocrRuns >= 2) {
+                if (++quiet >= 3) return TapWait.Gone
+            }
+        }
+        return TapWait.Timeout
+    }
+
+    /** 点“准备”，再判断是回到活动页、进了战斗，还是根本没动 */
+    private suspend fun tapReadyAndWait(rect: Rect): PrepGone {
+        Human.delay(Tuning.preChallenge(mode))
+        tap(rect)
+        return awaitPrepScreenGone(10_000)
+    }
+
+    /**
+     * 等准备页消失。
+     *
+     * 不能只看“准备按钮没了”：有的加载页也会把按钮藏起来。
+     * 所以优先看活动页的挑战按钮/文字有没有回来（MAIN），
+     * 连续确认准备元素真的消失才算进战斗（LEFT）。
+     */
+    private suspend fun awaitPrepScreenGone(timeoutMs: Long): PrepGone {
+        val start = System.currentTimeMillis()
+        var lastOcr = 0L
+        var ocrRuns = 0
+        var quiet = 0
+        var mainStrikes = 0
+        while (running && System.currentTimeMillis() - start < timeoutMs) {
+            delay(400)
+            if (findEventChallenge() != null) return PrepGone.MAIN
+            val now = System.currentTimeMillis()
+            if (now - lastOcr < OCR_GAP_MS) continue
+            lastOcr = now
+            ocrRuns++
+            val hits = runCatching { rawHits() }.getOrDefault(emptyList())
+            if (hits.any { isProfileText(it.text) }) {
+                closeProfileIfAny(hits)
+                continue
+            }
+            if (isFiveTimesDialog(hits)) {
+                closeFiveTimesDialog(hits)
+                continue
+            }
+            // 准备页自己的字先判：活动页的“队伍预设/挑战”在这里也可能被 OCR 读到，
+            // 不能因为看到这些字就误判成已经回到活动页。
+            val ready = findReadyButton(hits)
+            if (ready != null && isLineupPrepScreen(hits)) {
+                quiet = 0
+                mainStrikes = 0
+                continue
+            }
+            if (findChallengeText(hits) != null || isEventPageText(hits)) {
+                mainStrikes++
+                if (mainStrikes >= 2) return PrepGone.MAIN
+                continue
+            }
+            mainStrikes = 0
+            if (ready == null) {
+                if (++quiet >= 2) return PrepGone.LEFT
+            } else {
+                quiet = 0
+            }
+        }
+        return PrepGone.STILL
     }
 
     /**
@@ -1028,22 +1334,141 @@ class Engine(private val ctx: Context) {
         val near = hits.filter {
             it.rect.centerX() > w * 0.72f && it.rect.centerY() > h * 0.62f
         }
-        // 整块就带“挑战”的，直接用
+        // 整块就带“挑战”的，直接用。
+        // 必须限制在靠右的按钮上：有些活动页右下角同一行还有“协战 / 队伍预设 /
+        // 式神录”，OCR 一旦把这些字和“挑战”并成一块，框的中心会落到左边，
+        // 点下去正好压到式神录/纸人上。
         near.firstOrNull {
             val t = it.text.replace(" ", "")
-            t.contains("挑战") && !t.contains("次数") && !t.contains("自动")
+            t.contains("挑战") && !t.contains("次数") && !t.contains("自动") &&
+                !t.contains("协战") &&
+                it.rect.centerX() > w * 0.82f &&
+                it.rect.width() < w * 0.20f
         }?.let { return Rect(it.rect) }
 
-        // 拆成单字的：把右下角所有含“挑”或“战”的框并起来
+        // 拆成单字的：把右下角相邻的“挑”“战”框并起来。
+        // 必须排除“协战 / 备战 / 观战 / 挑战次数 / 自动挑战”，
+        // 否则“协战”会和“挑战”并成一大块，按钮就永远认不出来。
         val parts = near.filter {
             val t = it.text.replace(" ", "")
-            t.contains("挑") || t.contains("战")
-        }
+            (t.contains("挑") || t.contains("战")) &&
+                !t.contains("协") && !t.contains("备") && !t.contains("观") &&
+                !t.contains("次数") && !t.contains("自动") &&
+                t.length <= 2
+        }.sortedBy { it.rect.centerX() }
         if (parts.isEmpty()) return null
-        val merged = Rect(parts[0].rect)
-        for (p in parts) merged.union(p.rect)
-        // 并出来太大就不像按钮了
-        return if (merged.width() < w * 0.16f && merged.height() < h * 0.30f) merged else null
+        val groups = mutableListOf<Rect>()
+        for (p in parts) {
+            val last = groups.lastOrNull()
+            if (last != null && closeEnough(last, p.rect, w, h)) last.union(p.rect)
+            else groups.add(Rect(p.rect))
+        }
+        // 取最靠右、尺寸像按钮的那一组
+        return groups.filter {
+            it.width() < w * 0.18f && it.height() < h * 0.30f
+        }.maxByOrNull { it.centerX() }
+    }
+
+    /** 两个字是不是紧挨着（竖排/横排都算），用来拼“挑战” */
+    private fun closeEnough(a: Rect, b: Rect, w: Int, h: Int): Boolean {
+        val padX = (w * 0.06f).toInt()
+        val padY = (h * 0.08f).toInt()
+        return a.left - padX <= b.right && b.left <= a.right + padX &&
+            a.top - padY <= b.bottom && b.top <= a.bottom + padY
+    }
+
+    /**
+     * 找阵容准备页右下角的“准备”大按钮。
+     *
+     * 用户截图里它只在右下（x≈0.91W, y≈0.87H），所以限定右下区域，
+     * 避免把页面中间的“准备中/准备战斗”之类误当成按钮。
+     */
+    private fun findReadyButton(hits: List<Hit>): Rect? {
+        val w = Regions.screenW
+        val h = Regions.screenH
+        return hits.filter {
+            val t = it.text.replace(" ", "")
+            t.contains("准备") && !t.contains("取消") &&
+                it.rect.centerX() > w * 0.68f &&
+                it.rect.centerY() > h * 0.50f &&
+                it.rect.width() < w * 0.30f &&
+                it.rect.height() < h * 0.20f
+        }.maxByOrNull { it.rect.width().toLong() * it.rect.height() }?.rect
+    }
+
+    /**
+     * 阵容准备页（点了活动页底栏「阵容」，或某些活动挑战后先弹出来的那屏）。
+     *
+     * 判据：右下有“准备”大按钮，并且页面上有“点击式神区域进行配置”这类
+     * 只可能出现在编队页的字。活动页也有“队伍预设/加成”，所以不能拿它们当判据。
+     */
+    private fun isLineupPrepScreen(hits: List<Hit>): Boolean {
+        if (hits.isEmpty()) return false
+        if (findReadyButton(hits) == null) return false
+        val texts = hits.map { it.text.replace(" ", "") }
+        // 最强证据：编队页底部那句“点击式神区域进行配置”
+        if (texts.any {
+            it.contains("点击式神") || it.contains("式神区域") ||
+                it.contains("进行配置") || it.contains("上阵") ||
+                it.contains("配置阵容")
+        }) {
+            return true
+        }
+        // 兜底：有“准备”大按钮，同时没有战斗 HUD / 活动页 / 挑战按钮，
+        // 也没有“点击屏幕继续”。避免底部提示被裁掉时认不出准备页。
+        // 这里不再要求 !isPrepPage：编队页偶尔也会出现“倍率/剩余”字样，
+        // 但“右下角准备大按钮 + 没有挑战按钮”已经足够具体。
+        return !isBattleFrame(hits) &&
+            !isEventPageText(hits) &&
+            findChallengeText(hits) == null &&
+            promptHit(hits) == null
+    }
+
+    /**
+     * 五倍确认弹窗 / 五倍道具弹窗。
+     *
+     * 只认弹窗里的完整句子，绝不认活动页那个孤零零的「五倍」按钮，
+     * 否则每次刷活动都会被判成弹窗，反而把正常流程按返回退掉。
+     */
+    private fun isFiveTimesDialog(hits: List<Hit>): Boolean {
+        if (hits.isEmpty()) return false
+        val texts = hits.map { it.text.replace(" ", "") }
+        return texts.any { t ->
+            t.contains("勾选后") || t.contains("每次挑战将消耗") ||
+                t.contains("消耗此物")
+            // **不能只认“结界卷轴/五倍”**：活动页奖励预览和结算奖励里
+            // 都可能出现“结界卷轴·五倍（剩余420个）”，只凭道具名就按返回
+            // 会把活动页/结算界面退掉。必须命中弹窗正文。
+        }
+    }
+
+    /**
+     * 关掉五倍弹窗：
+     *   · 有「取消」就点取消（鬼兵演习那种勾玉确认框）；
+     *   · 没有取消（罪狱试炼的五倍道具框）才按系统返回。
+     *
+     * 这里按返回是安全的：调用前已经用弹窗里的整句文字确认过，不是盲按。
+     */
+    private suspend fun closeFiveTimesDialog(hits: List<Hit>): Boolean {
+        val w = Regions.screenW
+        val h = Regions.screenH
+        val cancel = hits.filter {
+            val t = it.text.replace(" ", "")
+            t.contains("取消") &&
+                it.rect.centerX() > w * 0.28f && it.rect.centerX() < w * 0.72f &&
+                it.rect.centerY() > h * 0.38f
+        }.minByOrNull { it.rect.centerX() }?.rect
+        if (cancel != null) {
+            Logs.add("误触了五倍确认框，点“取消”关掉")
+            Human.delay(300..650)
+            Human.tapIn(cancel, Capture.overlayRect)
+            delay(500)
+            return true
+        }
+        Logs.add("误触了五倍道具框，按返回关掉")
+        runCatching { AutoAccessibilityService.back() }
+        delay(800)
+        return true
     }
 
     /**
@@ -1324,10 +1749,8 @@ class Engine(private val ctx: Context) {
             delay(180L * attempt)
         }
         if (!ok) Logs.add("点击没派发出去，稍后自己再补一次")
-        if (Random.nextDouble() < Tuning.EXTRA_TAP_CHANCE) {
-            delay(120)
-            Human.tapIn(rect, Capture.overlayRect)
-        }
+        // 这里绝不再做“点完再补一下”：挑战/准备/结算按钮点下去，界面常常瞬间
+        // 就切走了，120ms 后的补点会落到新界面上，实测误触过「阵容 / 五倍 / 自动 / 纸人」。
     }
 
     /** 底部中间那一条兜底落点 */

@@ -65,9 +65,32 @@ object Regions {
                 (screenW * 0.84f).toInt(), (screenH * 0.56f).toInt(),
                 (screenW * 0.99f).toInt(), (screenH * 0.96f).toInt()
             ),
+            // 活动页底部功能栏：阵容 / 五倍 / 自动 / 喂食小纸人（以及左边的阴阳术、队伍预设等）
+            eventActionBar(),
             // 中下部那排队友头像：点开就是个人资料，一开就卡住
             avatarZone()
         )
+    }
+
+    /**
+     * 活动页底部功能栏的禁区。
+     *
+     * 用户实测：结算界面的盲点区以前一直盖到 x=0.84W，而活动页底栏正好在
+     * 屏幕右下角，结算页一消失、落点就压到「阵容 / 五倍 / 自动 / 纸人」上，
+     * 于是莫名其妙打开阵容准备页、五倍勾玉确认框或者喂食小纸人。
+     *
+     * 这里的坐标**必须按短边锚**：游戏的底栏是贴着右下角、按短边缩放排布的，
+     * 写死屏宽百分比的话，16:9 刚好，4:3 / 20:9 上就会跑偏。
+     * 右边界留到挑战按钮左边（挑战按钮离右边只有 0.0842s，宽 0.157s），
+     * 所以底栏矩形取「离右 0.70s ~ 0.24s」，不会盖住挑战按钮。
+     */
+    fun eventActionBar(): Rect {
+        sync()
+        val short = minOf(screenW, screenH)
+        val left = (screenW - short * 0.70f).toInt().coerceIn(0, screenW)
+        val top = (screenH - short * 0.18f).toInt().coerceIn(0, screenH)
+        val right = (screenW - short * 0.24f).toInt().coerceIn(left, screenW)
+        return Rect(left, top, right, screenH)
     }
 
     /**
@@ -204,10 +227,11 @@ object Regions {
      */
     fun continueBar(): Rect {
         sync()
+        val bar = eventActionBar()
         return Rect(
             (screenW * 0.32f).toInt(),
             (screenH * 0.88f).toInt(),
-            (screenW * 0.68f).toInt(),
+            minOf((screenW * 0.68f).toInt(), bar.left - barLeftPad()),
             (screenH * 0.97f).toInt()
         )
     }
@@ -227,10 +251,11 @@ object Regions {
      */
     fun advanceZone(): Rect {
         sync()
+        val bar = eventActionBar()
         return Rect(
             (screenW * 0.24f).toInt(),
             (screenH * 0.86f).toInt(),
-            (screenW * 0.93f).toInt(),
+            minOf((screenW * 0.93f).toInt(), bar.left - barLeftPad()),
             (screenH * 0.965f).toInt()
         )
     }
@@ -255,12 +280,16 @@ object Regions {
      */
     fun settleZone(): Rect {
         sync()
+        val bar = eventActionBar()
         return Rect(
             (screenW * 0.20f).toInt(),
             (screenH * 0.85f).toInt(),
-            (screenW * 0.84f).toInt(),
+            minOf((screenW * 0.84f).toInt(), bar.left - barLeftPad()),
             (screenH * 0.965f).toInt()
         )
     }
-}
 
+    /** 盲点区离底栏再留一点空隙，避免落在图标的边缘热区上 */
+    private fun barLeftPad(): Int =
+        (minOf(screenW, screenH) * 0.01f).toInt().coerceAtLeast(6)
+}
