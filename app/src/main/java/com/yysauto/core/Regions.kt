@@ -79,16 +79,15 @@ object Regions {
      * 屏幕右下角，结算页一消失、落点就压到「阵容 / 五倍 / 自动 / 纸人」上，
      * 于是莫名其妙打开阵容准备页、五倍勾玉确认框或者喂食小纸人。
      *
-     * 这里的坐标**必须按短边锚**：游戏的底栏是贴着右下角、按短边缩放排布的，
-     * 写死屏宽百分比的话，16:9 刚好，4:3 / 20:9 上就会跑偏。
-     * 右边界留到挑战按钮左边（挑战按钮离右边只有 0.0842s，宽 0.157s），
-     * 所以底栏矩形取「离右 0.70s ~ 0.24s」，不会盖住挑战按钮。
+     * 按短边锚定，取两种布局的保守并集。安可合战 1280×606 的“牌札加成”
+     * 已到离右约 0.83s、离底约 0.20s，旧的 0.70s × 0.18s 漏掉了它。
+     * 这是给盲点用的禁区；活动挑战只点经识别、重新确认过的按钮内侧。
      */
     fun eventActionBar(): Rect {
         sync()
         val short = minOf(screenW, screenH)
-        val left = (screenW - short * 0.70f).toInt().coerceIn(0, screenW)
-        val top = (screenH - short * 0.18f).toInt().coerceIn(0, screenH)
+        val left = (screenW - short * 0.93f).toInt().coerceIn(0, screenW)
+        val top = (screenH - short * 0.26f).toInt().coerceIn(0, screenH)
         val right = (screenW - short * 0.24f).toInt().coerceIn(left, screenW)
         return Rect(left, top, right, screenH)
     }
@@ -198,27 +197,20 @@ object Regions {
     }
 
     /**
-     * 活动页（爬塔）挑战按钮的**搜索区**，返回相对坐标。
-     *
-     * 和 [challengeSearchFrac] 一样必须按短边锚定，不能写死画面百分比。
-     * 原来这里是写死的 `RectF(0.80, 0.72, 1.0, 1.0)`，虽然实测在 7 种常见比例
-     * 下都恰好罩住了按钮，但它是按**屏宽百分比**切的 —— 屏幕越宽，
-     * 左边界离按钮就越远，白白把一大片无关区域纳入搜索，误检机会成倍增加；
-     * 反过来在特别窄屏（如 4:3 平板）上余量又会被吃掉。
-     *
-     * 按短边锚定之后，“距右下角多远”只跟短边有关，任何比例下这块区域
-     * 都刚好贴着按钮，既不会漏也不会扩太多。
+     * 活动页挑战纸面不一定贴着物理屏幕右沿。安可合战 1280×606 上，
+     * 模板左上角约 (1076,468)，旧搜索从 x≈1098 开始，整个模板无法对齐。
+     * ROI 限制的是模板左上角，不是按钮中心，必须给左边留出按钮半宽与侧边留白。
      */
-    fun eventChallengeSearchFrac(): android.graphics.RectF {
-        sync()
-        val short = minOf(screenW, screenH).toFloat().coerceAtLeast(1f)
-        val w = screenW.toFloat().coerceAtLeast(1f)
-        val h = screenH.toFloat().coerceAtLeast(1f)
-        // 按钮实测占 0.154s 宽、0.163s 高，中心距右 0.084s、距下 0.099s。
-        // 取 0.30s × 0.34s 的角部方块，留足余量。
-        val left = ((w - short * 0.30f) / w).coerceIn(0f, 1f)
-        val top = ((h - short * 0.34f) / h).coerceIn(0f, 1f)
-        return android.graphics.RectF(left, top, 1f, 1f)
+    fun eventChallengeSearchFrac(w: Int, h: Int): android.graphics.RectF {
+        val short = minOf(w, h).toFloat()
+        return android.graphics.RectF(1f - short * 0.42f / w, 1f - short * 0.34f / h, 1f, 1f)
+    }
+
+    /** 搜得稍宽，点击候选的中心仍必须在挑战热区，不认左侧功能栏或下方消耗图标。 */
+    fun isEventChallengeCenter(x: Int, y: Int, w: Int, h: Int): Boolean {
+        val short = minOf(w, h).toFloat()
+        return (w - x).toFloat() in short * 0.035f..short * 0.34f &&
+            (h - y).toFloat() in short * 0.065f..short * 0.26f
     }
 
     /**

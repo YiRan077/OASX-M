@@ -95,7 +95,7 @@ object IconMatch {
      * 放到 0.60~1.55（约 2.6 倍范围）之后，基准偏个四五成也还能兜住。
      * 代价只是多算几次 NCC，而活动页的搜索区很小，完全扛得住。
      */
-    private val SCALES_WIDE = floatArrayOf(0.60f, 0.75f, 0.90f, 1.05f, 1.25f, 1.55f)
+    private val SCALES_WIDE = floatArrayOf(0.60f, 0.75f, 0.90f, 1.0f, 1.05f, 1.25f, 1.55f)
 
     /**
      * 多尺度准备：同一张模板按几个比例各做一份。
