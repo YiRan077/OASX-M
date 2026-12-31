@@ -17,11 +17,15 @@ from PIL import Image
 import template_check as tc
 
 
-def match(im: Image.Image, from_right: float, scales: tuple[float, ...]):
-    asset = Image.open(tc.ASSETS / "icon_event_challenge.png").convert("RGB")
+WIDE = (0.60, 0.75, 0.90, 1.0, 1.05, 1.25, 1.55)
+
+
+def match(im: Image.Image, from_right: float, scales: tuple[float, ...],
+          asset_name="icon_event_challenge.png", top=0.66):
+    asset = Image.open(tc.ASSETS / asset_name).convert("RGB")
     frame = tc.downscale(tc.to_gray(im), tc.DIV)
     short = min(im.size)
-    roi = (1 - short * from_right / im.width, 0.66, 1, 1)
+    roi = (1 - short * from_right / im.width, top, 1, 1)
     best = (-1.0, 0, 0)
     for scale in scales:
         k = min(max(short / tc.REF_H, 0.45), 1.9) * scale
@@ -42,9 +46,15 @@ def check(path: str, expected: tuple[int, int] | None) -> bool:
     w, h = im.size
     short = min(w, h)
     old = match(im, 0.30, (0.60, 0.75, 0.90, 1.05, 1.25, 1.55))[0]
-    score, x, y = match(im, 0.42, (0.60, 0.75, 0.90, 1.0, 1.05, 1.25, 1.55))
+    score, x, y = match(im, 0.42, WIDE)
     accepted = (score >= 0.72 and 0.035 * short <= w - x <= 0.34 * short
                 and 0.065 * short <= h - y <= 0.26 * short)
+    source = "event"
+    if not accepted:
+        score, x, y = match(im, 0.26, WIDE, "icon_solo_orochi_challenge.png", 0.72)
+        accepted = (score >= 0.80 and 0.035 * short <= w - x <= 0.20 * short
+                    and 0.065 * short <= h - y <= 0.26 * short)
+        source = "solo"
     if expected is None:
         ok = not accepted
     else:
@@ -62,7 +72,7 @@ def check(path: str, expected: tuple[int, int] | None) -> bool:
         )
         ok = accepted and worst <= 0.080 * short
     print(f"{'PASS' if ok else 'FAIL'} {Path(path).name} {w}x{h}: "
-          f"old={old:.3f} new={score:.3f} centre=({x},{y})")
+          f"old={old:.3f} {source}={score:.3f} centre=({x},{y})")
     return ok
 
 

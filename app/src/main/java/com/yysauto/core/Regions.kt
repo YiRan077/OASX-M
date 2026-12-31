@@ -213,6 +213,13 @@ object Regions {
             (h - y).toFloat() in short * 0.065f..short * 0.26f
     }
 
+    /** 御魂单刷的“组队”和“挑战”是两颗菱形，只在右侧那颗附近比对。 */
+    fun soloOrochiChallengeSearchFrac(w: Int, h: Int): android.graphics.RectF =
+        android.graphics.RectF(1f - minOf(w, h) * 0.26f / w, 0.72f, 1f, 1f)
+
+    fun isSoloOrochiChallengeCenter(x: Int, y: Int, w: Int, h: Int): Boolean =
+        isEventChallengeCenter(x, y, w, h) && w - x <= minOf(w, h) * 0.20f
+
     /**
      * 胜利界面点哪儿：底部那行“点击屏幕继续”一带。
      * 千万别点屏幕中间 —— 那里是队友头像，点开会弹个人资料，流程就卡住了。

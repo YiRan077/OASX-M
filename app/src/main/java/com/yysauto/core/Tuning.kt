@@ -85,6 +85,9 @@ object Tuning {
      */
     const val ICON_THRESHOLD_EVENT = 0.72f
 
+    /** 御魂单刷专用模板，只作右下角的额外兜底，不降低活动模板阈值。 */
+    const val ICON_THRESHOLD_SOLO_OROCHI = 0.80f
+
     /** 胜利鼓图标大概出现的位置（相对坐标） */
     val ROI_WIN = RectF(0.16f, 0.02f, 0.74f, 0.46f)
 

@@ -79,6 +79,7 @@ class Engine(private val ctx: Context) {
     private var tplSettle: List<Gray> = emptyList()
     private var tplChallenge: List<Gray> = emptyList()
     private var tplEventChallenge: List<Gray> = emptyList()
+    private var tplSoloOrochiChallenge: List<Gray> = emptyList()
     private var tplW = -1
     private var tplH = -1
 
@@ -220,7 +221,6 @@ class Engine(private val ctx: Context) {
         // 但必须要求先离开过，否则开战没点进去时会凭空记一场（假场次）。
         var leftEventPage = mode != Mode.EVENT || eventBattleVerified
         eventBattleVerified = false
-        var noChallengeOcr = 0
         var lastPageCheck = 0L
         status = "等胜利/结算"
         notifyUpdate()
@@ -278,19 +278,10 @@ class Engine(private val ctx: Context) {
             // 异常帧骗过，也不能在点完挑战的 0.9 秒内就把“还在活动页”算成打完。
             if (mode == Mode.EVENT && now - enteredAt >= 3_000 && now - lastPageCheck >= 900) {
                 lastPageCheck = now
-                if (findEventChallenge() != null) {
-                    if (leftEventPage) {
-                        Logs.add("已回到活动页，这场算完成")
-                        return RoundOutcome.COMPLETE
-                    }
+                if (leftEventPage && findEventChallenge() != null) {
+                    Logs.add("已回到挑战页，这场算完成")
+                    return RoundOutcome.COMPLETE
                 }
-                // 注意：模板认不到 ≠ 已经离开活动页。
-                // 活动每期换皮，模板本来就经常认不到（日志里的
-                // 「按文字认到挑战按钮」就是模板失手）。以前这里一认不到
-                // 就把 leftEventPage 置真，于是下一轮 OCR 只要在活动页上看到
-                // 「挑战」二字，就立刻「已回到活动页，这场算完成」—— 开战
-                // 根本没点进去也白记一场。现在“离开过”统一交给下面 OCR：
-                // 必须确认挑战按钮（模板或文字）真的不在了，才允许置真。
             }
 
             if (now - lastOcr >= OCR_GAP_MS && now - enteredAt >= 3_000) {
@@ -333,34 +324,22 @@ class Engine(private val ctx: Context) {
                                 // 已经确认准备页消失 = 确实离开过活动页/准备页，
                                 // 后面再看到挑战按钮就可以算这一场结束。
                                 leftEventPage = true
-                                noChallengeOcr = 0
                                 Logs.add("准备后进入战斗，继续等结算")
                                 continue
                             }
                         }
                     }
                 }
-                // 回到活动页（文字版兜底）：
-                // 判据必须是“挑战按钮”本身，而不是活动页上某个固定词。
-                // 活动每期换皮，模板可能认不到，所以“模板/文字都看不到挑战”
-                // 才算真的离开过；并且要连续两轮 OCR 都看不到，避免一帧抖动。
+                // 只有看到了真正的开战/结算信号，随后回到挑战页才算打完。
                 if (mode == Mode.EVENT) {
                     val challengeText = findEventChallengeText(hits)
                     if (challengeText != null) {
-                        noChallengeOcr = 0
-                        // 按钮还在 = 还在活动页。只有确实离开过才允许算完成。
                         if (leftEventPage && promptHit(hits) == null) {
-                            Logs.add("已回到活动页（按文字认到挑战按钮），这场算完成")
+                            Logs.add("已回到挑战页（按文字认到挑战按钮），这场算完成")
                             return RoundOutcome.COMPLETE
                         }
-                    } else {
-                        noChallengeOcr++
-                        if (noChallengeOcr >= 2 && !isEventPageText(hits) &&
-                            (isBattleFrame(hits) || promptHit(hits) != null)) leftEventPage = true
-                        // 注意：这里**不再**用“队伍预设/奖励预览”等页面词兜底完成。
-                        // 那些词在开战失败的活动页上也有；一旦挑战按钮 OCR 认不到，
-                        // 就会把“根本没开”的一轮当成打完。宁可停，也不虚报一场。
-                        // 直接回活动页、没有结算屏的情况由下面的 winDone + 严格准备页判据兜住。
+                    } else if (isEventBattleOrContinue(hits)) {
+                        leftEventPage = true
                     }
                 }
                 // 有的活动打完直接回活动页，没有结算屏：看到准备页就当这场结束。
@@ -555,12 +534,14 @@ class Engine(private val ctx: Context) {
             .maxByOrNull { it.rect.width().toLong() * it.rect.height() }
     }
 
-    /** 战斗界面的特征词：有这些就说明还在打，绝不点 */
+    /** 战斗 HUD；单刷入口上的“自动”不算。 */
     private fun isBattleFrame(hits: List<Hit>): Boolean = hits.any {
-        val t = it.text.replace(" ", "")
-        t == "自动" || t.contains("倍速") || t.contains("妖术") || t.contains("自动战斗") ||
-            t.contains("鬼火")
+        isBattleHudText(it.text, allowBareAuto = mode != Mode.EVENT)
     }
+
+    /** 单刷入口也有“自动”。必须看到明确的战斗 HUD 或继续提示，且不像挑战入口。 */
+    private fun isEventBattleOrContinue(hits: List<Hit>): Boolean =
+        !isEventPageText(hits) && (isBattleFrame(hits) || promptHit(hits) != null)
 
     /** 整句几乎就是“点击屏幕继续”，容错 1 个字 */
     private fun closeToContinue(label: String): Boolean {
@@ -703,13 +684,16 @@ class Engine(private val ctx: Context) {
             tplEventChallenge = IconMatch.prepareMulti(
                 ctx, "icon_event_challenge.png", bmp.height, bmp.width, wide = true
             )
+            tplSoloOrochiChallenge = IconMatch.prepareMulti(
+                ctx, "icon_solo_orochi_challenge.png", bmp.height, bmp.width, wide = true
+            )
             tplW = bmp.width
             tplH = bmp.height
             val n = tplWin.size
             if (n == 0) Logs.add("图标模板加载失败（assets 缺失？）")
             else Logs.add("图标模板就绪 ${bmp.width}x${bmp.height}（尺度 $n 档）")
         }
-        arrayOf(tplWin, tplSettle, tplChallenge, tplEventChallenge)
+        arrayOf(tplWin, tplSettle, tplChallenge, tplEventChallenge, tplSoloOrochiChallenge)
     }
 
     /**
@@ -768,13 +752,9 @@ class Engine(private val ctx: Context) {
      * 这里只有出现组队房间专属的字眼才算。
      */
     private fun isPrepPageStrict(hits: List<Hit>): Boolean {
+        if (mode == Mode.EVENT) return isEventPageText(hits)
         if (isBattleFrame(hits)) return false
         val texts = hits.map { it.text.replace(" ", "") }
-        if (mode == Mode.EVENT) {
-            return texts.any {
-                it.contains("奖励预览") || it.contains("必定双倍") || it.contains("剩余次数")
-            }
-        }
         val strong = texts.count {
             it.contains("自动离开") || it.contains("自动开始") ||
                 it.contains("自动挑战") || it.contains("协战队伍") ||
@@ -803,7 +783,7 @@ class Engine(private val ctx: Context) {
         rectOf(w) to rectOf(b)
     }
 
-    /** 抓一帧，找活动页右下角那个“挑战”按钮（奶油色菱形） */
+    /** 找活动页或御魂单刷入口右下角的“挑战”，不找左边的“组队”。 */
     private suspend fun findEventChallenge(): Rect? = withContext(Dispatchers.Default) {
         val bmp = frames() ?: return@withContext null
         val tpls = ensureTemplates(bmp)
@@ -811,10 +791,12 @@ class Engine(private val ctx: Context) {
         val small = IconMatch.downscale(IconMatch.toGray(bmp), 4)
         // 搜索区按“短边”锚在右下角，换屏幕比例不会跑偏。
         val roi = Regions.eventChallengeSearchFrac(bmp.width, bmp.height)
-        val hit = IconMatch.findMulti(small, tpl, roi, Tuning.ICON_THRESHOLD_EVENT) ?: return@withContext null
-        if (!Regions.isEventChallengeCenter(hit.rect.centerX(), hit.rect.centerY(), bmp.width, bmp.height)) {
-            return@withContext null
-        }
+        val hit = IconMatch.findMulti(small, tpl, roi, Tuning.ICON_THRESHOLD_EVENT)?.takeIf {
+            Regions.isEventChallengeCenter(it.rect.centerX(), it.rect.centerY(), bmp.width, bmp.height)
+        } ?: IconMatch.findMulti(small, tpls[4], Regions.soloOrochiChallengeSearchFrac(bmp.width, bmp.height),
+            Tuning.ICON_THRESHOLD_SOLO_OROCHI)?.takeIf {
+            Regions.isSoloOrochiChallengeCenter(it.rect.centerX(), it.rect.centerY(), bmp.width, bmp.height)
+        } ?: return@withContext null
         val inv = 1f / (if (Capture.grabber.scale <= 0f) 1f else Capture.grabber.scale)
         Rect(
             (hit.rect.left * inv).toInt(),
@@ -1062,9 +1044,8 @@ class Engine(private val ctx: Context) {
                     if (icon != null) return EventView.Challenge(icon, fromTemplate = true)
                     if (text != null) return EventView.Challenge(text, fromTemplate = false)
                 }
-                if (icon == null && text == null && !isEventPageText(hits) &&
-                    (isBattleFrame(hits) || promptHit(hits) != null)) {
-                    return EventView.InBattle
+                if (icon == null && text == null && !isEventPageText(hits)) {
+                    if (isEventBattleOrContinue(hits) || hasEventEndIcon()) return EventView.InBattle
                 }
             }
             delay(Tuning.pollMs.random().toLong())
@@ -1106,7 +1087,6 @@ class Engine(private val ctx: Context) {
     private suspend fun waitAfterChallengeTap(timeoutMs: Long = 9_000): TapWait {
         val end = System.currentTimeMillis() + timeoutMs
         var onEvent = 0
-        var offEvent = 0
         delay(850)
         while (running && System.currentTimeMillis() < end) {
             val hits = rawHits()
@@ -1124,16 +1104,21 @@ class Engine(private val ctx: Context) {
                 return TapWait.Ready(ready)
             }
             if (findEventChallenge() != null || findEventChallengeText(hits) != null || isEventPageText(hits)) {
-                offEvent = 0
                 if (++onEvent >= 2) return TapWait.StillOnEvent
             } else {
                 onEvent = 0
-                offEvent = if (hits.isEmpty()) 0 else offEvent + 1
-                if (isBattleFrame(hits) || promptHit(hits) != null || offEvent >= 2) return TapWait.Gone
+                if (isEventBattleOrContinue(hits)) return TapWait.Gone
+                if (hasEventEndIcon()) return TapWait.Gone
             }
             delay(1_250)
         }
         return TapWait.Timeout
+    }
+
+    /** 战斗 HUD 没读到时，胜利鼓和结算福袋也可作为已经开战的证据。 */
+    private suspend fun hasEventEndIcon(): Boolean {
+        val (win, bag) = findIcons()
+        return (win != null || bag != null) && !looksLikePrepPage()
     }
 
     /** 点“准备”，再判断是回到活动页、进了战斗，还是根本没动 */
@@ -1148,13 +1133,11 @@ class Engine(private val ctx: Context) {
      *
      * 不能只看“准备按钮没了”：有的加载页也会把按钮藏起来。
      * 所以优先看活动页的挑战按钮/文字有没有回来（MAIN），
-     * 连续确认准备元素真的消失才算进战斗（LEFT）。
+     * 准备元素消失后还要看到战斗或结算信号才算进战斗（LEFT）。
      */
     private suspend fun awaitPrepScreenGone(timeoutMs: Long): PrepGone {
         val start = System.currentTimeMillis()
         var lastOcr = 0L
-        var ocrRuns = 0
-        var quiet = 0
         var mainStrikes = 0
         while (running && System.currentTimeMillis() - start < timeoutMs) {
             delay(400)
@@ -1162,7 +1145,6 @@ class Engine(private val ctx: Context) {
             val now = System.currentTimeMillis()
             if (now - lastOcr < OCR_GAP_MS) continue
             lastOcr = now
-            ocrRuns++
             val hits = runCatching { rawHits() }.getOrDefault(emptyList())
             if (hits.any { isProfileText(it.text) }) {
                 closeProfileIfAny(hits)
@@ -1176,7 +1158,6 @@ class Engine(private val ctx: Context) {
             // 不能因为看到这些字就误判成已经回到活动页。
             val ready = findReadyButton(hits)
             if (ready != null && isLineupPrepScreen(hits)) {
-                quiet = 0
                 mainStrikes = 0
                 continue
             }
@@ -1186,11 +1167,7 @@ class Engine(private val ctx: Context) {
                 continue
             }
             mainStrikes = 0
-            if (ready == null) {
-                if (++quiet >= 2) return PrepGone.LEFT
-            } else {
-                quiet = 0
-            }
+            if (ready == null && (isEventBattleOrContinue(hits) || hasEventEndIcon())) return PrepGone.LEFT
         }
         return PrepGone.STILL
     }
@@ -1730,13 +1707,7 @@ class Engine(private val ctx: Context) {
      * 但那边走的是另一条判断路径，不会走到这里。
      */
     private fun isEventPageText(hits: List<Hit>): Boolean {
-        return hits.any {
-            val t = it.text
-            t.contains("奖励预览") || t.contains("必定双倍掉落") ||
-                t.contains("次数奖励") || t.contains("讨伐次数") ||
-                t.contains("队伍预设") || t.contains("牌札加成") ||
-                (t.startsWith("剩余") && t.contains("次") && t.any(Char::isDigit))
-        }
+        return hits.any { isChallengePageText(it.text) }
     }
 
     /** 准备页特征：御魂看房间那几个固定字眼，爬塔看“奖励预览/剩余次数” */
